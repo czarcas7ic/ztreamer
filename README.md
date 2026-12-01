@@ -23,17 +23,30 @@ Add `--features epk-shift` to store and serve `[2^64] * epk` for each Orchard an
 
 ### Docker
 
-The image runs ztreamerd as a user without privileges. It has no shell. The volume `/var/lib/ztreamer` holds the index. In the embedded mode, it also holds the zakura state.
+Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry at `ghcr.io/zcashlabs/ztreamer`:
+
+- `ghcr.io/zcashlabs/ztreamer:latest` and `:<version>` (for example `:0.2.0`) on release tags
+- `ghcr.io/zcashlabs/ztreamer:master` and `:sha-<commit>` on pushes to `master`
+
+The image runs `ztreamerd` as a non-root user with no shell. `/var/lib/ztreamer` stores the index and, in embedded mode, the Zakura node state.
+
+```console
+docker run -d --name ztreamer -v ztreamer:/var/lib/ztreamer -p 9067:9067 -p 8233:8233 \
+  ghcr.io/zcashlabs/ztreamer:latest
+```
+
+To build locally instead:
 
 ```console
 docker build -t ztreamer .
 docker run -d --name ztreamer -v ztreamer:/var/lib/ztreamer -p 9067:9067 -p 8233:8233 ztreamer
 ```
 
-The arguments of `docker run` replace the default command. Keep the listen flags. Without them, ztreamerd listens on loopback, and the host cannot connect.
+Passing arguments to `docker run` replaces the default `CMD`. Keep the listen flags, otherwise `ztreamerd` binds to loopback and is unreachable outside the container:
 
 ```console
-docker run -d --name ztreamer -v ztreamer:/var/lib/ztreamer -p 9067:9067 ztreamer \
+docker run -d --name ztreamer -v ztreamer:/var/lib/ztreamer -p 9067:9067 \
+  ghcr.io/zcashlabs/ztreamer:latest \
   --grpc-listen 0.0.0.0:9067 --metrics-listen 0.0.0.0:9999 \
   --remote-rpc https://user:password@host:8232
 ```
