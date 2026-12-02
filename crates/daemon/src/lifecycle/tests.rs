@@ -16,10 +16,11 @@ use std::{
 use eyre::eyre;
 use tokio::{sync::oneshot, time::timeout};
 use zakura_chain::block::Height as BlockHeight;
-use zakura_network::zakura::{Peer, Service, Stream, ZakuraConnId, ZakuraPeerId};
+use zakura_network::zakura::{Peer, Service, Stream, ZakuraConnId, ZakuraPeerId, ZakuraServiceId};
 use zakurad::{config::ZakuradConfig, node::CustomService};
 use ztreamer_chain::test_utils::capture_spans;
 use ztreamer_embedded::NodeClient;
+use ztreamer_protocol::p2p::SERVICE_ID;
 
 use super::*;
 
@@ -338,7 +339,9 @@ async fn embedded_node_lifecycle(stop_by_signal: bool) {
     let (ready_tx, ready_rx) = oneshot::channel();
     let services = vec![CustomService {
         service: Arc::new(RegistrationProbe(service_registered.clone())),
-        provides: vec![],
+        // Advertise the same service id as P2pCompactService so startup checks the real
+        // MAX_SERVICES_PER_RECORD budget alongside Zakura's built-in services.
+        provides: vec![ZakuraServiceId::new(SERVICE_ID).expect("static service id is valid")],
         seeks: vec![],
         tx_relay_sessions: None,
     }];
