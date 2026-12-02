@@ -76,6 +76,8 @@ impl P2pCompactService {
             service: self.clone(),
             provides: vec![ZakuraServiceId::new(SERVICE_ID).expect("static service id is valid")],
             seeks: Vec::new(),
+            // Zakura sets this only for its own `tx-relay` service.
+            tx_relay_sessions: None,
         }
     }
 

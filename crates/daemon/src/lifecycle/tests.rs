@@ -340,6 +340,7 @@ async fn embedded_node_lifecycle(stop_by_signal: bool) {
         service: Arc::new(RegistrationProbe(service_registered.clone())),
         provides: vec![],
         seeks: vec![],
+        tx_relay_sessions: None,
     }];
     let node_shutdown = shutdown.clone();
     supervisor.tasks().spawn_on_blocking_thread(

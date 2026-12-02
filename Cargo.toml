@@ -26,13 +26,17 @@ all = { level = "warn", priority = -1 }
 blake3 = "1.8.7"
 ed25519-zebra = "4.2.0"
 tonic-reflection = "0.14.6"
-zakura-chain = "16.0.0"
-zakura-network = "18.0.0"
-zakura-rpc = "18.1.0"
-zakura-state = "18.0.0"
+zakura-chain = "16.1.0"
+zakura-network = "19.0.0"
+zakura-rpc = "19.0.0"
+zakura-state = "19.0.0"
 zakura-test = "4.1.0"
-zakurad = { package = "zakura", version = "1.8.9", default-features = false }
-zakura-node-services = "5.3.0"
+zakurad = { package = "zakura", version = "1.9.0", default-features = false }
+zakura-node-services = "6.0.0"
+# Zakura 1.9.0 pulls in zakura-mempool 0.1.0, which asks for `zakura-script = "^5.0.8"` but
+# uses `zakura_script::standard`, a module that only exists from 5.1.0. A resolve that picks
+# 5.0.8 fails to compile, so Cargo.lock pins zakura-script to 5.1.0. Keep that pin until
+# zakura-mempool raises its own requirement. ztreamer does not use zakura-script directly.
 # zakura's own pin of this crate. Keep it equal to the `sapling-crypto` line in zakura's
 # Cargo.toml at the release above: a second version makes `sapling_crypto::Node` in the state
 # responses a different type from ours, and the workspace stops compiling.
