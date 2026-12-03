@@ -48,6 +48,35 @@ pub trait StoredBlock: Sized {
     fn previous_hash(&self) -> block::Hash;
 }
 
+/// The height, hash, and previous hash of a stored block record, decoded from its envelope
+/// without parsing the protobuf payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordHeader {
+    pub height: u32,
+    pub hash: block::Hash,
+    pub previous_hash: block::Hash,
+}
+
+impl StoredBlock for RecordHeader {
+    fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        let (height, hash, previous_hash, _) = protobuf_envelope(bytes)?;
+        Ok(Self { height, hash, previous_hash })
+    }
+
+    fn from_record(record: &CompactBlockRecord) -> Self {
+        Self { height: record.height, hash: record.hash, previous_hash: record.previous_hash }
+    }
+    fn height(&self) -> u32 {
+        self.height
+    }
+    fn hash(&self) -> block::Hash {
+        self.hash
+    }
+    fn previous_hash(&self) -> block::Hash {
+        self.previous_hash
+    }
+}
+
 /// Metadata for continuity checks plus a response ready for Prost/Tonic to copy.
 #[derive(Debug)]
 pub struct EncodedBlockRecord {
