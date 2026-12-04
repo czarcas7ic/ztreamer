@@ -1,4 +1,9 @@
-use super::*;
+use super::{v7_vectors::V7_VECTORS, *};
+use crate::{
+    Digest,
+    epk_shift::shifted_ephemeral_key,
+    types::{CompactSaplingOutput, CompactShieldedAction},
+};
 use zakura_chain::{
     block::{Block, Height},
     parameters::NetworkUpgrade,
@@ -95,7 +100,103 @@ fn malformed_lengths_are_bounded() {
 }
 
 #[test]
-fn v7_extracts_shielded_bundles_and_skips_pq_transparent_bundle() {
+fn v7_matches_zakura_known_answer_vectors() {
+    for (index, vector) in V7_VECTORS.iter().enumerate() {
+        let bytes = decode_hex(vector.tx_hex);
+        let txid = transaction::Hash([index as u8; 32]);
+        let actual = parse_transaction(&bytes, txid, index as u64)
+            .unwrap_or_else(|err| panic!("vector {} failed: {err}", vector.name));
+
+        assert_eq!(actual.sapling_spends.len(), vector.sapling_spends, "{}", vector.name);
+        assert_eq!(actual.sapling_outputs.len(), vector.sapling_outputs, "{}", vector.name);
+        assert_eq!(actual.orchard_actions.len(), vector.orchard_actions, "{}", vector.name);
+        assert_eq!(actual.ironwood_actions.len(), vector.ironwood_actions, "{}", vector.name);
+
+        if let Some(expected_nf) = vector.first_sapling_nf {
+            assert_eq!(
+                actual.sapling_spends[0],
+                decode_digest(expected_nf),
+                "{} sapling nf",
+                vector.name
+            );
+        }
+        if let Some(expected_cmu) = vector.first_sapling_cmu {
+            assert_eq!(
+                actual.sapling_outputs[0].cmu,
+                decode_digest(expected_cmu),
+                "{} sapling cmu",
+                vector.name
+            );
+        }
+        if let Some(expected_cm) = vector.first_orchard_cm {
+            assert_eq!(
+                actual.orchard_actions[0].commitment,
+                decode_digest(expected_cm),
+                "{} orchard cm",
+                vector.name
+            );
+        }
+        if let Some(expected_cm) = vector.first_ironwood_cm {
+            assert_eq!(
+                actual.ironwood_actions[0].commitment,
+                decode_digest(expected_cm),
+                "{} ironwood cm",
+                vector.name
+            );
+        }
+    }
+}
+
+#[test]
+fn v7_parse_block_matches_parse_stored_block_across_mixed_versions() {
+    let orchard_block = Block::zcash_deserialize(BLOCK_TESTNET_1842421_BYTES.as_slice()).unwrap();
+    let v5_tx =
+        orchard_block.transactions.iter().find(|tx| tx.orchard_actions().next().is_some()).unwrap();
+    let v5_bytes = v5_tx.zcash_serialize_to_vec().unwrap();
+    let v5_expected = reference(v5_tx, 1);
+
+    let shielded_coinbase = decode_hex(V7_VECTORS[3].tx_hex);
+    let all_bundles = decode_hex(V7_VECTORS[0].tx_hex);
+    let transparent_coinbase = decode_hex(V7_VECTORS[4].tx_hex);
+    let pq_only = encode_v7_tx(
+        &[((5, 0), 53_000), ((7, 0), 53_000)],
+        &[((7, 0), &build_v7_pq_effect())],
+        &[((7, 0), &[0x01, 0x00, 0x01, 0x51])],
+    );
+
+    let tx_list = [
+        (shielded_coinbase.as_slice(), transaction::Hash([0x01; 32])),
+        (v5_bytes.as_slice(), v5_tx.hash()),
+        (pq_only.as_slice(), transaction::Hash([0x02; 32])),
+        (all_bundles.as_slice(), transaction::Hash([0x03; 32])),
+        (transparent_coinbase.as_slice(), transaction::Hash([0x04; 32])),
+    ];
+
+    let previous_hash = block::Hash([0xaa; 32]);
+    let hash = block::Hash([0xbb; 32]);
+    let time = 1_700_000_123u32;
+    let raw_bytes = build_raw_block(previous_hash, time, &tx_list);
+    let raw_block = RawIndexBlock {
+        height: Height(42),
+        hash,
+        bytes: raw_bytes,
+        txids: tx_list.iter().map(|(_, txid)| *txid).collect(),
+    };
+
+    let parsed = parse_block(&raw_block).unwrap();
+    let stored = parse_stored_block(42, hash, previous_hash, time, tx_list).unwrap();
+    assert_eq!(parsed, stored);
+
+    // Only the three shielded transactions survive into compact block transactions (indices 0, 1, 3).
+    assert_eq!(parsed.transactions.iter().map(|tx| tx.index).collect::<Vec<_>>(), vec![0, 1, 3]);
+    assert_eq!(parsed.transactions[1], v5_expected);
+    assert_eq!(parsed.sapling_additions, 1 + 2);
+    assert_eq!(parsed.orchard_additions, v5_expected.orchard_actions.len() as u32 + 2);
+    assert_eq!(parsed.ironwood_additions, 2 + 2);
+}
+
+#[test]
+fn v7_extracts_shielded_bundles_and_skips_opaque_bundles() {
     let sapling_expected = [
         &*BLOCK_MAINNET_949496_BYTES,
         &*BLOCK_MAINNET_1687106_BYTES,
@@ -117,7 +218,7 @@ fn v7_extracts_shielded_bundles_and_skips_pq_transparent_bundle() {
     let orchard_effect = build_v7_orchard_effect(&orchard_expected.orchard_actions, 0x03);
     let ironwood_effect = build_v7_orchard_effect(&orchard_expected.orchard_actions, 0x07);
 
-    // Bundle (0, 0) legacy transparent + bundle (7, 0) PQ transparent alongside shielded bundles.
+    // Legacy transparent (0, 0), PQ transparent (7, 0), and unknown bundle (9, 0) alongside shielded.
     let pq_effect = build_v7_pq_effect();
     let pq_auth = vec![0x01, 0x00, 0x03, 0xaa, 0xbb, 0xcc];
 
@@ -129,6 +230,7 @@ fn v7_extracts_shielded_bundles_and_skips_pq_transparent_bundle() {
             ((3, 0), &orchard_effect),
             ((4, 0), &ironwood_effect),
             ((7, 0), &pq_effect),
+            ((9, 0), &[0xca, 0xfe]),
         ],
         &[((2, 0), &[0xde]), ((3, 0), &[0xad]), ((4, 0), &[0xbe]), ((7, 0), &pq_auth)],
     );
@@ -141,85 +243,112 @@ fn v7_extracts_shielded_bundles_and_skips_pq_transparent_bundle() {
     assert_eq!(actual.sapling_outputs, sapling_expected.sapling_outputs);
     assert_eq!(actual.orchard_actions, orchard_expected.orchard_actions);
     assert_eq!(actual.ironwood_actions, orchard_expected.orchard_actions);
-}
 
-#[test]
-fn v7_pq_only_transaction_parses_with_no_shielded_payload() {
-    let pq_effect = build_v7_pq_effect();
-    let bytes = encode_v7_tx(
-        &[((5, 0), 53_000), ((7, 0), 53_000)],
-        &[((7, 0), &pq_effect)],
-        &[((7, 0), &[0x01, 0x00, 0x01, 0x51])],
-    );
-    let txid = transaction::Hash([0x42; 32]);
-    let actual = parse_transaction(&bytes, txid, 1).unwrap();
-    assert!(!actual.has_payload());
-
-    // Stored block skips PQ-only transactions from the shielded compact block while keeping
-    // commitment counts accurate.
-    let parsed = parse_stored_block(
-        10,
-        block::Hash([1; 32]),
-        block::Hash([2; 32]),
-        1_700_000_000,
-        [(bytes.as_slice(), txid)],
-    )
-    .unwrap();
-    assert!(parsed.transactions.is_empty());
-    assert_eq!(parsed.sapling_additions, 0);
-    assert_eq!(parsed.orchard_additions, 0);
-    assert_eq!(parsed.ironwood_additions, 0);
+    // Empty maps and unknown-only bundle types parse with no shielded payload.
+    let empty = encode_v7_tx(&[], &[], &[]);
+    assert!(!parse_transaction(&empty, txid, 0).unwrap().has_payload());
+    let unknown_only = encode_v7_tx(&[], &[((9, 0), &[0x01, 0x02])], &[]);
+    assert!(!parse_transaction(&unknown_only, txid, 0).unwrap().has_payload());
 }
 
 #[test]
 fn v7_rejects_malformed_bundle_maps() {
     let txid = transaction::Hash([0x11; 32]);
-
-    // Zero delta must be omitted.
-    let zero_delta = encode_v7_tx(&[((7, 0), 0)], &[((7, 0), &[0, 0])], &[]);
-    assert!(matches!(
-        parse_transaction(&zero_delta, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
-
-    // Bundle types must be strictly increasing.
-    let unsorted = encode_v7_tx(&[], &[((7, 0), &[0]), ((0, 0), &[0])], &[]);
-    assert!(matches!(
-        parse_transaction(&unsorted, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
-
-    // Variant mismatch across maps.
-    let bad_variant = encode_v7_tx(&[((7, 1), 10)], &[((7, 0), &[0])], &[]);
-    assert!(matches!(
-        parse_transaction(&bad_variant, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
-
-    // Auth without effect.
-    let orphan_auth = encode_v7_tx(&[], &[], &[((7, 0), &[0])]);
-    assert!(matches!(
-        parse_transaction(&orphan_auth, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
-
-    // Shielded bundle missing auth.
     let orchard_block = Block::zcash_deserialize(BLOCK_TESTNET_1842421_BYTES.as_slice()).unwrap();
     let orchard_tx =
         orchard_block.transactions.iter().find(|tx| tx.orchard_actions().next().is_some()).unwrap();
     let orchard_effect = build_v7_orchard_effect(&reference(orchard_tx, 0).orchard_actions, 0x03);
-    let missing_auth = encode_v7_tx(&[], &[((3, 0), &orchard_effect)], &[]);
-    assert!(matches!(
-        parse_transaction(&missing_auth, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
+    let sapling_block = Block::zcash_deserialize(BLOCK_MAINNET_949496_BYTES.as_slice()).unwrap();
+    let sapling_tx =
+        sapling_block.transactions.iter().find(|tx| tx.sapling_outputs().next().is_some()).unwrap();
+    let sapling_effect = build_v7_sapling_effect(&reference(sapling_tx, 0));
 
-    // Empty Orchard bundle must be omitted.
-    let empty_orchard = encode_v7_tx(&[], &[((3, 0), &[0x00, 0x03])], &[((3, 0), &[0x01])]);
-    assert!(matches!(
-        parse_transaction(&empty_orchard, txid, 0),
-        Err(TransactionParseError::InvalidV7Bundle { .. })
-    ));
+    let invalid_cases: &[(&str, Vec<u8>, &str)] = &[
+        (
+            "zero delta",
+            encode_v7_tx(&[((7, 0), 0)], &[((7, 0), &[0, 0])], &[]),
+            "a zero value pool delta must be omitted",
+        ),
+        (
+            "unsorted bundle types",
+            encode_v7_tx(&[], &[((7, 0), &[0]), ((0, 0), &[0])], &[]),
+            "v7 map entries must be in strictly increasing bundle type order",
+        ),
+        (
+            "duplicate type same variant",
+            encode_v7_tx(&[], &[((7, 0), &[0]), ((7, 0), &[1])], &[]),
+            "v7 map entries must be in strictly increasing bundle type order",
+        ),
+        (
+            "duplicate type different variant",
+            encode_v7_tx(&[], &[((7, 0), &[0]), ((7, 1), &[1])], &[]),
+            "v7 map entries must be in strictly increasing bundle type order",
+        ),
+        (
+            "variant mismatch delta vs effect",
+            encode_v7_tx(&[((7, 1), 10)], &[((7, 0), &[0])], &[]),
+            "v7 entries for one bundle type must use the same variant",
+        ),
+        (
+            "variant mismatch effect vs auth",
+            encode_v7_tx(&[], &[((7, 0), &[0])], &[((7, 1), &[0])]),
+            "v7 entries for one bundle type must use the same variant",
+        ),
+        (
+            "orphan auth without effect",
+            encode_v7_tx(&[], &[], &[((7, 0), &[0])]),
+            "v7 authorizing data needs effecting data",
+        ),
+        (
+            "sapling missing auth",
+            encode_v7_tx(&[], &[((2, 0), &sapling_effect)], &[]),
+            "v7 shielded bundle needs authorizing data",
+        ),
+        (
+            "orchard missing auth",
+            encode_v7_tx(&[], &[((3, 0), &orchard_effect)], &[]),
+            "v7 shielded bundle needs authorizing data",
+        ),
+        (
+            "ironwood missing auth",
+            encode_v7_tx(&[], &[((4, 0), &orchard_effect)], &[]),
+            "v7 shielded bundle needs authorizing data",
+        ),
+        (
+            "empty sapling bundle",
+            encode_v7_tx(&[], &[((2, 0), &[0x00, 0x00])], &[((2, 0), &[0x01])]),
+            "an empty v7 Sapling bundle must be omitted",
+        ),
+        (
+            "empty orchard bundle",
+            encode_v7_tx(&[], &[((3, 0), &[0x00, 0x03])], &[((3, 0), &[0x01])]),
+            "an empty v7 Orchard-protocol bundle must be omitted",
+        ),
+        (
+            "unsupported sapling variant",
+            encode_v7_tx(&[], &[((2, 1), &[0x00])], &[((2, 1), &[0x01])]),
+            "unsupported v7 shielded bundle variant",
+        ),
+        (
+            "unsupported orchard variant",
+            encode_v7_tx(&[], &[((3, 1), &[0x00])], &[((3, 1), &[0x01])]),
+            "unsupported v7 shielded bundle variant",
+        ),
+        (
+            "unsupported ironwood variant",
+            encode_v7_tx(&[], &[((4, 2), &[0x00])], &[((4, 2), &[0x01])]),
+            "unsupported v7 shielded bundle variant",
+        ),
+    ];
+
+    for (name, bytes, expected_reason) in invalid_cases {
+        match parse_transaction(bytes, txid, 0) {
+            Err(TransactionParseError::InvalidV7Bundle { reason, .. }) => {
+                assert_eq!(reason, *expected_reason, "case {name}");
+            }
+            other => panic!("case {name}: expected InvalidV7Bundle, got {other:?}"),
+        }
+    }
 
     // Wrong version group ID.
     let mut bad_group = encode_v7_tx(&[], &[], &[]);
@@ -228,6 +357,153 @@ fn v7_rejects_malformed_bundle_maps() {
         parse_transaction(&bad_group, txid, 0),
         Err(TransactionParseError::VersionGroup { actual: V6_GROUP_ID, expected: V7_GROUP_ID })
     ));
+}
+
+#[test]
+fn v7_rejects_framing_bounds_and_reports_enclosing_offsets() {
+    let txid = transaction::Hash([0x22; 32]);
+    let orchard_block = Block::zcash_deserialize(BLOCK_TESTNET_1842421_BYTES.as_slice()).unwrap();
+    let orchard_tx =
+        orchard_block.transactions.iter().find(|tx| tx.orchard_actions().next().is_some()).unwrap();
+    let orchard_effect = build_v7_orchard_effect(&reference(orchard_tx, 0).orchard_actions, 0x03);
+    let sapling_block = Block::zcash_deserialize(BLOCK_MAINNET_949496_BYTES.as_slice()).unwrap();
+    let sapling_tx =
+        sapling_block.transactions.iter().find(|tx| tx.sapling_outputs().next().is_some()).unwrap();
+    let sapling_effect = build_v7_sapling_effect(&reference(sapling_tx, 0));
+
+    // Trailing byte inside Sapling payload reports enclosing transaction offset.
+    let mut sapling_trailing = sapling_effect.clone();
+    sapling_trailing.push(0x99);
+    let tx_sapling_trailing =
+        encode_v7_tx(&[], &[((2, 0), &sapling_trailing)], &[((2, 0), &[0x01])]);
+    let expected_offset =
+        20 + 1 + 1 + 2 + compact_size_len(sapling_trailing.len()) + sapling_effect.len();
+    assert!(matches!(
+        parse_transaction(&tx_sapling_trailing, txid, 0),
+        Err(TransactionParseError::TrailingBytes { offset }) if offset == expected_offset
+    ));
+
+    // Trailing byte inside Orchard payload reports enclosing transaction offset.
+    let mut orchard_trailing = orchard_effect.clone();
+    orchard_trailing.push(0x99);
+    let tx_orchard_trailing =
+        encode_v7_tx(&[], &[((3, 0), &orchard_trailing)], &[((3, 0), &[0x01])]);
+    let expected_offset =
+        20 + 1 + 1 + 2 + compact_size_len(orchard_trailing.len()) + orchard_effect.len();
+    assert!(matches!(
+        parse_transaction(&tx_orchard_trailing, txid, 0),
+        Err(TransactionParseError::TrailingBytes { offset }) if offset == expected_offset
+    ));
+
+    // Missing Orchard flags byte reports enclosing transaction offset.
+    let orchard_no_flags = &orchard_effect[..orchard_effect.len() - 1];
+    let tx_no_flags = encode_v7_tx(&[], &[((3, 0), orchard_no_flags)], &[((3, 0), &[0x01])]);
+    let expected_offset =
+        20 + 1 + 1 + 2 + compact_size_len(orchard_no_flags.len()) + orchard_no_flags.len();
+    assert!(matches!(
+        parse_transaction(&tx_no_flags, txid, 0),
+        Err(TransactionParseError::Truncated { offset }) if offset == expected_offset
+    ));
+
+    // Trailing byte after the v7 transaction.
+    let mut tx_trailing = encode_v7_tx(&[], &[], &[]);
+    let end_offset = tx_trailing.len();
+    tx_trailing.push(0x00);
+    assert!(matches!(
+        parse_transaction(&tx_trailing, txid, 0),
+        Err(TransactionParseError::TrailingBytes { offset }) if offset == end_offset
+    ));
+
+    // Payload length past the end of input.
+    let mut truncated_payload = v7_header_prefix();
+    truncated_payload.extend_from_slice(&[0x00, 0x01, 0x07, 0x00, 0x10, 0xaa, 0xbb]);
+    assert!(matches!(
+        parse_transaction(&truncated_payload, txid, 0),
+        Err(TransactionParseError::Truncated { .. })
+    ));
+
+    // Oversized map count (65_535) on short input is rejected before allocating (delta and effect).
+    let mut huge_delta_count = v7_header_prefix();
+    huge_delta_count.extend_from_slice(&[0xfd, 0xff, 0xff]);
+    assert!(matches!(
+        parse_transaction(&huge_delta_count, txid, 0),
+        Err(TransactionParseError::Truncated { offset: 23 })
+    ));
+    let mut huge_effect_count = v7_header_prefix();
+    huge_effect_count.extend_from_slice(&[0x00, 0xfd, 0xff, 0xff]);
+    assert!(matches!(
+        parse_transaction(&huge_effect_count, txid, 0),
+        Err(TransactionParseError::Truncated { offset: 24 })
+    ));
+
+    // Non-canonical CompactSize in bundle type ID.
+    let mut non_canonical_id = v7_header_prefix();
+    non_canonical_id.extend_from_slice(&[0x00, 0x01, 0xfd, 0x07, 0x00, 0x00, 0x00, 0x00]);
+    assert!(matches!(
+        parse_transaction(&non_canonical_id, txid, 0),
+        Err(TransactionParseError::NonCanonicalCompactSize { offset: 22 })
+    ));
+
+    // Bundle ID exceeding u32::MAX.
+    let mut huge_id = v7_header_prefix();
+    huge_id.extend_from_slice(&[0x00, 0x01, 0xff]);
+    huge_id.extend_from_slice(&(u64::from(u32::MAX) + 1).to_le_bytes());
+    huge_id.extend_from_slice(&[0x00, 0x00, 0x00]);
+    assert!(matches!(
+        parse_transaction(&huge_id, txid, 0),
+        Err(TransactionParseError::LengthLimit { offset: 22 })
+    ));
+}
+
+fn compact_size_len(value: usize) -> usize {
+    match value {
+        0..=252 => 1,
+        253..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    let (chunks, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    chunks
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn decode_digest(hex: &str) -> Digest {
+    decode_hex(hex).try_into().unwrap()
+}
+
+fn build_raw_block(
+    previous_hash: block::Hash,
+    time: u32,
+    transactions: &[(&[u8], transaction::Hash)],
+) -> Vec<u8> {
+    let mut out = vec![0u8; HEADER_PREFIX_BYTES];
+    out[0..4].copy_from_slice(&4u32.to_le_bytes());
+    out[4..36].copy_from_slice(&previous_hash.0);
+    out[100..104].copy_from_slice(&time.to_le_bytes());
+    // Empty Equihash solution for framing tests.
+    push_compact_size(&mut out, 0);
+    push_compact_size(&mut out, transactions.len());
+    for (tx, _) in transactions {
+        out.extend_from_slice(tx);
+    }
+    out
+}
+
+fn v7_header_prefix() -> Vec<u8> {
+    let mut out = Vec::with_capacity(20);
+    out.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
+    out.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
+    // nConsensusBranchId, nLockTime, nExpiryHeight.
+    out.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&100u32.to_le_bytes());
+    out
 }
 
 fn push_compact_size(out: &mut Vec<u8>, value: usize) {
@@ -253,14 +529,7 @@ fn encode_v7_tx(
     effects: &[((u32, u32), &[u8])],
     auths: &[((u32, u32), &[u8])],
 ) -> Vec<u8> {
-    let mut out = Vec::new();
-    // Overwintered v7 header.
-    out.extend_from_slice(&(7u32 | (1 << 31)).to_le_bytes());
-    out.extend_from_slice(&V7_GROUP_ID.to_le_bytes());
-    // nConsensusBranchId, nLockTime, nExpiryHeight.
-    out.extend_from_slice(&0x1234_5678u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&100u32.to_le_bytes());
+    let mut out = v7_header_prefix();
 
     push_compact_size(&mut out, deltas.len());
     for &((bundle_type, variant), value) in deltas {
