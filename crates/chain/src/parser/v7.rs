@@ -1,0 +1,239 @@
+//! Selective parser for ZIP 248 v7 transaction bundle maps.
+//!
+//! A v7 transaction carries three length-framed maps keyed by `(bundleType, bundleVariant)`:
+//! `mValuePoolDeltas`, `mEffectBundles`, and `mAuthBundles`. This parser checks ZIP 248's
+//! structural map rules and extracts only the shielded wallet-scanning fields from the Sapling
+//! `(2, 0)`, Orchard `(3, 0)`, and Ironwood `(4, 0)` effecting bundles.
+//!
+//! Unknown variants of those three shielded pools fail closed so a future variant cannot silently
+//! drop commitments and corrupt pool tree sizes. Transparent bundles (including post-quantum
+//! transparent inputs and outputs, whether in bundle `(7, 0)` or inside `(0, 0)`), coinbase
+//! `(1, 0)`, and other unrecognised bundle types are skipped by their declared lengths.
+//!
+//! This parser assumes upstream consensus validation for bundle-level semantics it does not inspect
+//! (such as value balance, shielded deltas without effects, authorizing payload contents, Orchard
+//! flag bits, and coinbase spend rules). The bundle-local rules enforced on understood shielded
+//! bundles (`require_auth` and non-empty effects) track Zakura's v7 codec.
+
+use crate::{
+    Digest,
+    types::{CompactSaplingOutput, CompactShieldedAction, CompactTransaction},
+};
+
+use super::{MAX_TRANSACTION_BYTES, TransactionParseError, reader::Reader};
+
+const BUNDLE_TYPE_SAPLING: u32 = 2;
+const BUNDLE_TYPE_ORCHARD: u32 = 3;
+const BUNDLE_TYPE_IRONWOOD: u32 = 4;
+const BUNDLE_VARIANT_0: u32 = 0;
+
+/// Minimum encoded bytes per `mValuePoolDeltas` entry: type (1) + variant (1) + i64 delta (8).
+const MIN_DELTA_ENTRY_BYTES: usize = 10;
+/// Minimum encoded bytes per `mEffectBundles` / `mAuthBundles` entry: type (1) + variant (1) + len (1).
+const MIN_BUNDLE_ENTRY_BYTES: usize = 3;
+
+type BundleId = (u32, u32);
+type DeltaEntry = (BundleId, usize);
+
+struct BundleEntry<'a> {
+    bundle: BundleId,
+    payload: &'a [u8],
+    offset: usize,
+    payload_offset: usize,
+}
+
+/// Parses the three ZIP 248 bundle maps of a v7 transaction and fills `compact` with any Sapling,
+/// Orchard, or Ironwood scanning data present in `mEffectBundles`.
+pub(crate) fn parse_v7_bundles(
+    reader: &mut Reader<'_>,
+    compact: &mut CompactTransaction,
+) -> Result<(), TransactionParseError> {
+    let deltas = read_delta_map(reader)?;
+    let effects = read_bundle_map(reader)?;
+    let auths = read_bundle_map(reader)?;
+
+    check_variant_consistency(&deltas, &effects, &auths)?;
+    check_auth_requires_effect(&effects, &auths)?;
+
+    for entry in &effects {
+        match entry.bundle {
+            (BUNDLE_TYPE_SAPLING, BUNDLE_VARIANT_0) => {
+                require_auth(&auths, entry.bundle, entry.offset)?;
+                (compact.sapling_spends, compact.sapling_outputs) =
+                    parse_v7_sapling_effects(entry.payload, entry.offset, entry.payload_offset)?;
+            }
+            (BUNDLE_TYPE_ORCHARD, BUNDLE_VARIANT_0) => {
+                require_auth(&auths, entry.bundle, entry.offset)?;
+                compact.orchard_actions =
+                    parse_v7_orchard_effects(entry.payload, entry.offset, entry.payload_offset)?;
+            }
+            (BUNDLE_TYPE_IRONWOOD, BUNDLE_VARIANT_0) => {
+                require_auth(&auths, entry.bundle, entry.offset)?;
+                compact.ironwood_actions =
+                    parse_v7_orchard_effects(entry.payload, entry.offset, entry.payload_offset)?;
+            }
+            (BUNDLE_TYPE_SAPLING | BUNDLE_TYPE_ORCHARD | BUNDLE_TYPE_IRONWOOD, _) => {
+                return Err(TransactionParseError::InvalidV7Bundle {
+                    offset: entry.offset,
+                    reason: "unsupported v7 shielded bundle variant",
+                });
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+fn read_bundle_id(reader: &mut Reader<'_>) -> Result<BundleId, TransactionParseError> {
+    // ZIP 248 encodes bundle type and variant as CompactSize u32 values (Zakura's codec caps them
+    // further via CompactSizeMessage at 2 MiB; u32::MAX is strictly more permissive without risk).
+    let bundle_type =
+        u32::try_from(reader.compact_size(u32::MAX as usize)?).expect("bound checked");
+    let bundle_variant =
+        u32::try_from(reader.compact_size(u32::MAX as usize)?).expect("bound checked");
+    Ok((bundle_type, bundle_variant))
+}
+
+fn read_delta_map(reader: &mut Reader<'_>) -> Result<Vec<DeltaEntry>, TransactionParseError> {
+    let count = reader.count()?;
+    reader.ensure_items(count, MIN_DELTA_ENTRY_BYTES)?;
+    let mut previous_type: Option<u32> = None;
+    (0..count)
+        .map(|_| {
+            let offset = reader.offset();
+            let bundle = read_bundle_id(reader)?;
+            ensure_increasing_type(previous_type, bundle.0, offset)?;
+            previous_type = Some(bundle.0);
+            if reader.i64()? == 0 {
+                return Err(TransactionParseError::InvalidV7Bundle {
+                    offset,
+                    reason: "a zero value pool delta must be omitted",
+                });
+            }
+            Ok((bundle, offset))
+        })
+        .collect()
+}
+
+fn read_bundle_map<'a>(
+    reader: &mut Reader<'a>,
+) -> Result<Vec<BundleEntry<'a>>, TransactionParseError> {
+    let count = reader.count()?;
+    reader.ensure_items(count, MIN_BUNDLE_ENTRY_BYTES)?;
+    let mut previous_type: Option<u32> = None;
+    (0..count)
+        .map(|_| {
+            let offset = reader.offset();
+            let bundle = read_bundle_id(reader)?;
+            ensure_increasing_type(previous_type, bundle.0, offset)?;
+            previous_type = Some(bundle.0);
+            let len = reader.compact_size(MAX_TRANSACTION_BYTES)?;
+            let payload_offset = reader.offset();
+            let payload = reader.take(len)?;
+            Ok(BundleEntry { bundle, payload, offset, payload_offset })
+        })
+        .collect()
+}
+
+const fn ensure_increasing_type(
+    previous: Option<u32>,
+    current: u32,
+    offset: usize,
+) -> Result<(), TransactionParseError> {
+    if let Some(previous) = previous
+        && current <= previous
+    {
+        return Err(TransactionParseError::InvalidV7Bundle {
+            offset,
+            reason: "v7 map entries must be in strictly increasing bundle type order",
+        });
+    }
+    Ok(())
+}
+
+fn check_variant_consistency(
+    deltas: &[DeltaEntry],
+    effects: &[BundleEntry<'_>],
+    auths: &[BundleEntry<'_>],
+) -> Result<(), TransactionParseError> {
+    let mut all: Vec<DeltaEntry> = deltas
+        .iter()
+        .copied()
+        .chain(effects.iter().map(|entry| (entry.bundle, entry.offset)))
+        .chain(auths.iter().map(|entry| (entry.bundle, entry.offset)))
+        .collect();
+    all.sort_unstable_by_key(|&(bundle, _)| bundle);
+    for pair in all.windows(2) {
+        if pair[0].0.0 == pair[1].0.0 && pair[0].0.1 != pair[1].0.1 {
+            return Err(TransactionParseError::InvalidV7Bundle {
+                offset: pair[1].1,
+                reason: "v7 entries for one bundle type must use the same variant",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_auth_requires_effect(
+    effects: &[BundleEntry<'_>],
+    auths: &[BundleEntry<'_>],
+) -> Result<(), TransactionParseError> {
+    auths.iter().try_for_each(|auth| {
+        effects.binary_search_by_key(&auth.bundle.0, |effect| effect.bundle.0).map(|_| ()).map_err(
+            |_| TransactionParseError::InvalidV7Bundle {
+                offset: auth.offset,
+                reason: "v7 authorizing data needs effecting data",
+            },
+        )
+    })
+}
+
+fn require_auth(
+    auths: &[BundleEntry<'_>],
+    bundle: BundleId,
+    offset: usize,
+) -> Result<(), TransactionParseError> {
+    auths.binary_search_by_key(&bundle.0, |auth| auth.bundle.0).map(|_| ()).map_err(|_| {
+        TransactionParseError::InvalidV7Bundle {
+            offset,
+            reason: "v7 shielded bundle needs authorizing data",
+        }
+    })
+}
+
+fn parse_v7_sapling_effects(
+    payload: &[u8],
+    offset: usize,
+    payload_offset: usize,
+) -> Result<(Vec<Digest>, Vec<CompactSaplingOutput>), TransactionParseError> {
+    let mut sub = Reader::with_base(payload, payload_offset);
+    let (spends, outputs) = sub.sapling_prefixes()?;
+    sub.finish()?;
+    if spends.is_empty() && outputs.is_empty() {
+        return Err(TransactionParseError::InvalidV7Bundle {
+            offset,
+            reason: "an empty v7 Sapling bundle must be omitted",
+        });
+    }
+    Ok((spends, outputs))
+}
+
+fn parse_v7_orchard_effects(
+    payload: &[u8],
+    offset: usize,
+    payload_offset: usize,
+) -> Result<Vec<CompactShieldedAction>, TransactionParseError> {
+    let mut sub = Reader::with_base(payload, payload_offset);
+    let actions = sub.action_prefixes()?;
+    if actions.is_empty() {
+        return Err(TransactionParseError::InvalidV7Bundle {
+            offset,
+            reason: "an empty v7 Orchard-protocol bundle must be omitted",
+        });
+    }
+    // Single-byte flags field follows the action descriptions in ZIP 248.
+    sub.skip(1)?;
+    sub.finish()?;
+    Ok(actions)
+}
