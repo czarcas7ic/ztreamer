@@ -1,4 +1,6 @@
-//! Selective parser for the wallet-scanning fields in Zcash transaction versions 1–6.
+//! Selective parser for the wallet-scanning fields in Zcash transaction versions 1–7.
+
+mod v7;
 
 use zakura_chain::{block, transaction};
 
@@ -11,7 +13,7 @@ use crate::{
     },
 };
 
-const MAX_TRANSACTION_BYTES: usize = 2_000_000;
+pub(crate) const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 const MAX_VECTOR_ITEMS: usize = u16::MAX as usize;
 const MAX_EQUIHASH_SOLUTION_BYTES: usize = 1_344;
 const HEADER_PREFIX_BYTES: usize = 140;
@@ -21,6 +23,7 @@ const OVERWINTER_GROUP_ID: u32 = 0x03c4_8270;
 const SAPLING_GROUP_ID: u32 = 0x892f_2085;
 const V5_GROUP_ID: u32 = 0x26a7_270a;
 const V6_GROUP_ID: u32 = 0xd884_b698;
+const V7_GROUP_ID: u32 = 0xffff_fff7;
 
 const SAPLING_V4_SPEND_BYTES: usize = 384;
 const SAPLING_SPEND_PREFIX_BYTES: usize = 96;
@@ -67,6 +70,8 @@ pub enum TransactionParseError {
     UnsupportedHeader { header: u32 },
     #[error("wrong version group ID {actual:#010x}, expected {expected:#010x}")]
     VersionGroup { actual: u32, expected: u32 },
+    #[error("invalid v7 bundle structure at byte {offset}: {reason}")]
+    InvalidV7Bundle { offset: usize, reason: &'static str },
     #[error("trailing bytes at byte {offset}")]
     TrailingBytes { offset: usize },
 }
@@ -274,23 +279,32 @@ fn parse_transaction_from(
             compact.orchard_actions = reader.actions()?;
             compact.ironwood_actions = reader.actions()?;
         }
+        (7, true) => {
+            reader.version_group(V7_GROUP_ID)?;
+            reader.skip(12)?;
+            v7::parse_v7_bundles(reader, &mut compact)?;
+        }
         _ => return Err(TransactionParseError::UnsupportedHeader { header }),
     }
 
     Ok(compact)
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     offset: usize,
 }
 
 impl<'a> Reader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, offset: 0 }
     }
 
-    fn take(&mut self, len: usize) -> Result<&'a [u8], TransactionParseError> {
+    pub(crate) const fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], TransactionParseError> {
         let end = self
             .offset
             .checked_add(len)
@@ -303,19 +317,23 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    fn skip(&mut self, len: usize) -> Result<(), TransactionParseError> {
+    pub(crate) fn skip(&mut self, len: usize) -> Result<(), TransactionParseError> {
         self.take(len).map(|_| ())
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], TransactionParseError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], TransactionParseError> {
         Ok(self.take(N)?.try_into().expect("length was checked"))
     }
 
-    fn u32(&mut self) -> Result<u32, TransactionParseError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, TransactionParseError> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
-    fn compact_size(&mut self, max: usize) -> Result<usize, TransactionParseError> {
+    pub(crate) fn i64(&mut self) -> Result<i64, TransactionParseError> {
+        Ok(i64::from_le_bytes(self.array()?))
+    }
+
+    pub(crate) fn compact_size(&mut self, max: usize) -> Result<usize, TransactionParseError> {
         let start = self.offset;
         let first = self.array::<1>()?[0];
         let value = match first {
@@ -349,7 +367,7 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
-    fn count(&mut self) -> Result<usize, TransactionParseError> {
+    pub(crate) fn count(&mut self) -> Result<usize, TransactionParseError> {
         self.compact_size(MAX_VECTOR_ITEMS)
     }
 
@@ -433,6 +451,23 @@ impl<'a> Reader<'a> {
     fn sapling_v5(
         &mut self,
     ) -> Result<(Vec<Digest>, Vec<CompactSaplingOutput>), TransactionParseError> {
+        let (spends, outputs) = self.sapling_prefixes()?;
+
+        if !spends.is_empty() || !outputs.is_empty() {
+            self.skip(8)?;
+            if !spends.is_empty() {
+                self.skip(32)?;
+            }
+            self.skip_items(spends.len(), 192 + 64)?;
+            self.skip_items(outputs.len(), 192)?;
+            self.skip(64)?;
+        }
+        Ok((spends, outputs))
+    }
+
+    pub(crate) fn sapling_prefixes(
+        &mut self,
+    ) -> Result<(Vec<Digest>, Vec<CompactSaplingOutput>), TransactionParseError> {
         let spend_count = self.count()?;
         self.ensure_items(spend_count, SAPLING_SPEND_PREFIX_BYTES)?;
         let mut spends = Vec::with_capacity(spend_count);
@@ -449,15 +484,6 @@ impl<'a> Reader<'a> {
             outputs.push(self.sapling_output(false)?);
         }
 
-        if spend_count > 0 || output_count > 0 {
-            self.skip(8)?;
-            if spend_count > 0 {
-                self.skip(32)?;
-            }
-            self.skip_items(spend_count, 192 + 64)?;
-            self.skip_items(output_count, 192)?;
-            self.skip(64)?;
-        }
         Ok((spends, outputs))
     }
 
@@ -477,6 +503,21 @@ impl<'a> Reader<'a> {
     }
 
     fn actions(&mut self) -> Result<Vec<CompactShieldedAction>, TransactionParseError> {
+        let actions = self.action_prefixes()?;
+
+        if !actions.is_empty() {
+            self.skip(1 + 8 + 32)?;
+            let proof = self.compact_size(MAX_TRANSACTION_BYTES)?;
+            self.skip(proof)?;
+            self.skip_items(actions.len(), 64)?;
+            self.skip(64)?;
+        }
+        Ok(actions)
+    }
+
+    pub(crate) fn action_prefixes(
+        &mut self,
+    ) -> Result<Vec<CompactShieldedAction>, TransactionParseError> {
         let count = self.count()?;
         self.ensure_items(count, ORCHARD_ACTION_BYTES)?;
         let mut actions = Vec::with_capacity(count);
@@ -496,18 +537,10 @@ impl<'a> Reader<'a> {
                 ciphertext,
             });
         }
-
-        if count > 0 {
-            self.skip(1 + 8 + 32)?;
-            let proof = self.compact_size(MAX_TRANSACTION_BYTES)?;
-            self.skip(proof)?;
-            self.skip_items(count, 64)?;
-            self.skip(64)?;
-        }
         Ok(actions)
     }
 
-    const fn finish(&self) -> Result<(), TransactionParseError> {
+    pub(crate) const fn finish(&self) -> Result<(), TransactionParseError> {
         if self.offset == self.bytes.len() {
             Ok(())
         } else {
@@ -517,138 +550,4 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use zakura_chain::{
-        block::{Block, Height},
-        parameters::NetworkUpgrade,
-        serialization::{ZcashDeserialize as _, ZcashSerialize as _},
-        transaction::{LockTime, Transaction},
-    };
-    use zakura_test::vectors::{
-        BLOCK_MAINNET_949496_BYTES, BLOCK_MAINNET_1687106_BYTES, BLOCK_TESTNET_1842421_BYTES,
-    };
-
-    #[test]
-    fn selective_parser_matches_full_zakura_parse() {
-        let mut saw_sapling = false;
-        let mut saw_sapling_spend = false;
-        let mut saw_orchard = false;
-
-        for encoded_block in [
-            &*BLOCK_MAINNET_949496_BYTES,
-            &*BLOCK_MAINNET_1687106_BYTES,
-            &*BLOCK_TESTNET_1842421_BYTES,
-        ] {
-            let block = Block::zcash_deserialize(encoded_block.as_slice()).unwrap();
-            let height = block.coinbase_height().unwrap();
-            let parsed =
-                parse_block(&RawIndexBlock::from_bytes(encoded_block.to_vec()).unwrap()).unwrap();
-            let transaction_bytes = block
-                .transactions
-                .iter()
-                .map(|transaction| transaction.zcash_serialize_to_vec().unwrap())
-                .collect::<Vec<_>>();
-            let stored = parse_stored_block(
-                height.0,
-                block.hash(),
-                block.header.previous_block_hash,
-                u32::try_from(block.header.time.timestamp()).unwrap(),
-                transaction_bytes
-                    .iter()
-                    .zip(&block.transactions)
-                    .map(|(bytes, transaction)| (bytes.as_slice(), transaction.hash())),
-            )
-            .unwrap();
-            assert_eq!(stored, parsed);
-            let expected_transactions = block
-                .transactions
-                .iter()
-                .enumerate()
-                .map(|(index, transaction)| reference(transaction, index as u64))
-                .filter(CompactTransaction::has_payload)
-                .collect::<Vec<_>>();
-            assert_eq!(parsed.transactions, expected_transactions);
-            for (index, transaction) in block.transactions.iter().enumerate() {
-                let bytes = transaction.zcash_serialize_to_vec().unwrap();
-                let actual = parse_transaction(&bytes, transaction.hash(), index as u64).unwrap();
-                let expected = reference(transaction, index as u64);
-                saw_sapling |= !expected.sapling_outputs.is_empty();
-                saw_sapling_spend |= !expected.sapling_spends.is_empty();
-                saw_orchard |= !expected.orchard_actions.is_empty();
-                assert_eq!(actual, expected);
-            }
-        }
-
-        assert!(saw_sapling && saw_sapling_spend && saw_orchard);
-    }
-
-    #[test]
-    fn v6_keeps_orchard_and_ironwood_separate() {
-        let block = Block::zcash_deserialize(BLOCK_TESTNET_1842421_BYTES.as_slice()).unwrap();
-        let shielded = block
-            .transactions
-            .iter()
-            .find_map(|transaction| transaction.orchard_shielded_data().cloned())
-            .unwrap();
-        let transaction = Transaction::V6 {
-            network_upgrade: NetworkUpgrade::Nu6_3,
-            lock_time: LockTime::unlocked(),
-            expiry_height: Height(1),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            sapling_shielded_data: None,
-            orchard_shielded_data: Some(Box::new(shielded.clone())),
-            ironwood_shielded_data: Some(shielded),
-        };
-        let bytes = transaction.zcash_serialize_to_vec().unwrap();
-        let parsed = Transaction::zcash_deserialize(bytes.as_slice()).unwrap();
-        assert_eq!(parse_transaction(&bytes, parsed.hash(), 0).unwrap(), reference(&parsed, 0));
-    }
-
-    #[test]
-    fn malformed_lengths_are_bounded() {
-        let mut bytes = vec![1, 0, 0, 0, 0xff];
-        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
-        assert!(matches!(
-            parse_transaction(&bytes, zakura_chain::transaction::Hash([0; 32]), 0),
-            Err(TransactionParseError::LengthLimit { .. })
-        ));
-    }
-
-    fn reference(transaction: &Transaction, index: u64) -> CompactTransaction {
-        let sapling_spends =
-            transaction.sapling_spends_per_anchor().map(|spend| spend.nullifier.into()).collect();
-        let sapling_outputs = transaction
-            .sapling_outputs()
-            .map(|output| {
-                let encrypted: [u8; 580] = output.enc_ciphertext.into();
-                CompactSaplingOutput {
-                    cmu: output.cm_u.to_bytes(),
-                    ephemeral_key: (&output.ephemeral_key).into(),
-                    ciphertext: encrypted[..COMPACT_CIPHERTEXT_BYTES].try_into().unwrap(),
-                }
-            })
-            .collect();
-        let action = |action: &zakura_chain::orchard::Action| {
-            let encrypted: [u8; 580] = action.enc_ciphertext.into();
-            let ephemeral_key = (&action.ephemeral_key).into();
-            CompactShieldedAction {
-                nullifier: action.nullifier.into(),
-                commitment: action.cm_x.into(),
-                ephemeral_key_shifted: shifted_ephemeral_key(&ephemeral_key),
-                ephemeral_key,
-                ciphertext: encrypted[..COMPACT_CIPHERTEXT_BYTES].try_into().unwrap(),
-            }
-        };
-
-        CompactTransaction {
-            index,
-            txid: transaction.hash(),
-            sapling_spends,
-            sapling_outputs,
-            orchard_actions: transaction.orchard_actions().map(action).collect(),
-            ironwood_actions: transaction.ironwood_actions().map(action).collect(),
-        }
-    }
-}
+mod tests;
