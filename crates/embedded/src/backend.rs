@@ -70,7 +70,7 @@ impl InProcessBackend {
 fn legacy_address(address: TransparentAddress) -> Result<transparent::Address, BackendError> {
     match address {
         TransparentAddress::Legacy(address) => Ok(address),
-        TransparentAddress::Pq(_) => Err(BackendError::Unimplemented(
+        TransparentAddress::Pq { .. } => Err(BackendError::Unimplemented(
             "embedded Zakura does not yet index post-quantum transparent addresses".into(),
         )),
     }

@@ -81,6 +81,14 @@ pub trait StateBackend: Send + Sync + 'static {
 
     /// Whether the backing node indexes post-quantum transparent outputs and answers
     /// transparent address queries for PQ addresses.
+    ///
+    /// # Implementation guide
+    ///
+    /// Returning `true` obligates the backend to:
+    /// - accept [`TransparentAddress::Pq`] in [`Self::address_transaction_ids`],
+    ///   [`Self::address_balance`], and [`Self::address_utxos`];
+    /// - return PQ UTXOs with [`crate::AddressUtxoOutput::Pq`] and outpoint indices in the
+    ///   shared transparent space (`0..n` legacy, `n + j` PQ).
     fn supports_pq_transparent(&self) -> bool {
         false
     }

@@ -147,12 +147,12 @@ fn utxo_reply(utxo: AddressUtxo) -> Result<proto::GetAddressUtxosReply, Status> 
         .map_err(|_| Status::out_of_range("transparent output value exceeds i64"))?;
     let (script, pq) = match utxo.output {
         AddressUtxoOutput::Legacy(output) => (output.lock_script.as_raw_bytes().to_vec(), None),
-        AddressUtxoOutput::Pq { pq, .. } => (
+        AddressUtxoOutput::Pq { lock, .. } => (
             Vec::new(),
             Some(proto::PqOutputData {
-                format: u32::from(pq.format),
-                scheme: u32::from(pq.scheme),
-                script_hash: pq.script_hash.to_vec(),
+                format: u32::from(lock.format),
+                scheme: u32::from(lock.scheme),
+                commitment: lock.commitment.to_vec(),
             }),
         ),
     };

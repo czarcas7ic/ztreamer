@@ -83,26 +83,6 @@ message CompactTx {
 
     // A sequence of transparent outputs being created by the transaction.
     repeated TxOut vout = 8;
-
-    // Post-quantum transparent inputs of a v7 transaction, referencing outputs
-    // in the shared transparent outpoint space.
-    repeated CompactTxIn pqVin = 10;
-
-    // Post-quantum transparent outputs of a v7 transaction. Output `j` occupies
-    // outpoint index `vout.len() + j` in the shared transparent outpoint space.
-    repeated CompactPqTxOut pqVout = 11;
-}
-
-// A compact representation of a v7 post-quantum transparent output.
-message CompactPqTxOut {
-    // The value of the output, in Zatoshis.
-    uint64 value = 1;
-    // One-byte output format (`0` for format 0: SHA-256 commitment).
-    uint32 format = 2;
-    // One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-SHA2-160).
-    uint32 scheme = 3;
-    // Commitment to the spending script (32-byte SHA-256 hash for format 0).
-    bytes scriptHash = 4;
 }
 
 // A compact representation of a transparent transaction input.

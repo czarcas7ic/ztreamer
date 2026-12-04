@@ -18,6 +18,7 @@ mod error;
 mod state_backend;
 mod submission;
 mod transparent_address;
+mod utxo;
 
 pub use error::BackendError;
 pub use state_backend::{
@@ -25,6 +26,5 @@ pub use state_backend::{
     TreeState,
 };
 pub use submission::{Rejection, Submission};
-pub use transparent_address::{
-    AddressUtxo, AddressUtxoOutput, ParseTransparentAddressError, PqOutput, TransparentAddress,
-};
+pub use transparent_address::{ParseTransparentAddressError, PqLock, TransparentAddress};
+pub use utxo::{AddressUtxo, AddressUtxoOutput};

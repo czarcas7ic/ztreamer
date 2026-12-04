@@ -45,22 +45,6 @@ fn validates_pools_and_projects_full_and_nullifier_blocks() {
         PoolSelection::from_request(&[99]).unwrap_err().code(),
         tonic::Code::InvalidArgument
     );
-
-    // Shielded-only projection strips PQ transparent fields too (decoded and wire paths).
-    let mut with_pq = record.to_proto();
-    with_pq.vtx[0].pq_vin.push(proto::CompactTxIn { prevout_txid: vec![1; 32], prevout_index: 2 });
-    with_pq.vtx[0].pq_vout.push(proto::CompactPqTxOut {
-        value: 100_000,
-        format: 0,
-        scheme: 1,
-        script_hash: vec![2; 32],
-    });
-    let encoded_with_pq = EncodedCompactBlock::from(with_pq.clone());
-    let projected_decoded = project_block(with_pq, all_pools(), false);
-    assert!(projected_decoded.vtx[0].pq_vin.is_empty());
-    assert!(projected_decoded.vtx[0].pq_vout.is_empty());
-    let projected_wire = all_pools().project_encoded_block(&encoded_with_pq, false).unwrap();
-    assert_eq!(projected_wire.to_bytes(), projected_decoded.encode_to_vec());
 }
 
 #[test]

@@ -118,7 +118,7 @@ message LightdInfo {
     string lightwalletProtocolVersion = 18; // version of https://github.com/zcash/lightwallet-protocol served by this server
     // ztreamer / Bonsai extension, not yet in upstream lightwallet-protocol.
     // True when this server's transparent address RPCs accept post-quantum
-    // transparent addresses (e.g. `tpq1...`) and populate `GetAddressUtxosReply.pq`.
+    // transparent addresses and populate `GetAddressUtxosReply.pq`.
     bool pqTransparentSupport = 19;
 }
 
@@ -128,7 +128,7 @@ message LightdInfo {
 // block range must be specified. Mempool transactions are not included.
 //
 // When `LightdInfo.pqTransparentSupport` is true, `address` may also be a
-// standalone post-quantum transparent address (`tpq1...`).
+// standalone post-quantum transparent address (provisional Bech32m encoding).
 //
 // The `poolTypes` field of the `range` argument should be ignored.
 // Implementations MAY consider it an error if any pool types are specified.
@@ -225,15 +225,15 @@ message PqOutputData {
     uint32 format = 1;
     // One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-SHA2-160).
     uint32 scheme = 2;
-    // Commitment to the spending script (32-byte SHA-256 hash for format 0).
-    bytes scriptHash = 3;
+    // Commitment to the spending script body (32-byte SHA-256 hash for format 0).
+    bytes commitment = 3;
 }
 
 // Results are sorted by height, which makes it easy to issue another
 // request that picks up from where the previous left off.
 // When `LightdInfo.pqTransparentSupport` is true, `addresses` may contain
-// standalone post-quantum transparent addresses (`tpq1...`) alongside legacy
-// t-addresses.
+// standalone post-quantum transparent addresses (provisional Bech32m encoding)
+// alongside legacy t-addresses.
 message GetAddressUtxosArg {
     repeated string addresses = 1;
     uint64 startHeight = 2;

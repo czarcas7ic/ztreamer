@@ -162,7 +162,7 @@ impl CompactTxStreamer for CompactService {
                     "too many distinct addresses (limit {MAX_BALANCE_STREAM_ADDRESSES})"
                 )));
             }
-            seen.insert(parsed.clone());
+            seen.insert(parsed);
             let balance = self.taddress_balance_parsed(HashSet::from([parsed])).await?.value_zat;
             value_zat = value_zat
                 .checked_add(balance)
