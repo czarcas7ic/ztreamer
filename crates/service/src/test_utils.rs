@@ -21,11 +21,10 @@ use zakura_chain::{
     parameters::Network,
     subtree::NoteCommitmentSubtreeIndex,
     transaction::{self, Transaction, UnminedTx},
-    transparent,
 };
 use ztreamer_backend::{
     AddressUtxo, BackendError, BlockHandle, MinedTransaction, StandardFee, StateBackend,
-    Submission, Subtrees, TreeState,
+    Submission, Subtrees, TransparentAddress, TreeState,
 };
 use ztreamer_chain::codec::CompactBlockRecord;
 use ztreamer_index::index::{Index, IndexState};
@@ -115,7 +114,7 @@ impl StateBackend for EmptyChain {
 
     async fn address_transaction_ids(
         &self,
-        _address: transparent::Address,
+        _address: TransparentAddress,
         _heights: RangeInclusive<block::Height>,
     ) -> Result<Vec<transaction::Hash>, BackendError> {
         Ok(Vec::new())
@@ -123,14 +122,14 @@ impl StateBackend for EmptyChain {
 
     async fn address_balance(
         &self,
-        _addresses: HashSet<transparent::Address>,
+        _addresses: HashSet<TransparentAddress>,
     ) -> Result<Amount<NonNegative>, BackendError> {
         Ok(Amount::zero())
     }
 
     async fn address_utxos(
         &self,
-        _addresses: HashSet<transparent::Address>,
+        _addresses: HashSet<TransparentAddress>,
     ) -> Result<Vec<AddressUtxo>, BackendError> {
         Ok(Vec::new())
     }
@@ -224,7 +223,7 @@ impl StateBackend for NodeBlocks {
 
     async fn address_transaction_ids(
         &self,
-        address: transparent::Address,
+        address: TransparentAddress,
         heights: RangeInclusive<block::Height>,
     ) -> Result<Vec<transaction::Hash>, BackendError> {
         EmptyChain.address_transaction_ids(address, heights).await
@@ -232,14 +231,14 @@ impl StateBackend for NodeBlocks {
 
     async fn address_balance(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Amount<NonNegative>, BackendError> {
         EmptyChain.address_balance(addresses).await
     }
 
     async fn address_utxos(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Vec<AddressUtxo>, BackendError> {
         EmptyChain.address_utxos(addresses).await
     }

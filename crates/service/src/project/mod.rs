@@ -25,7 +25,11 @@ const BLOCK_CHAIN_METADATA: u64 = 8;
 const TX_SPENDS: u64 = 4;
 const TX_OUTPUTS: u64 = 5;
 const TX_ACTIONS: u64 = 6;
+const TX_VIN: u64 = 7;
+const TX_VOUT: u64 = 8;
 const TX_IRONWOOD_ACTIONS: u64 = 9;
+const TX_PQ_VIN: u64 = 10;
+const TX_PQ_VOUT: u64 = 11;
 const ACTION_NULLIFIER: u64 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +127,7 @@ impl PoolSelection {
                 TX_OUTPUTS => self.sapling && !nullifiers,
                 TX_ACTIONS => self.orchard,
                 TX_IRONWOOD_ACTIONS => self.ironwood,
+                TX_VIN | TX_VOUT | TX_PQ_VIN | TX_PQ_VOUT => false,
                 _ => {
                     out.extend_from_slice(field.bytes);
                     continue;
@@ -167,6 +172,12 @@ pub(crate) fn project_block(
         }
         if !pools.ironwood {
             tx.ironwood_actions.clear();
+        }
+        if !pools.transparent || nullifiers {
+            tx.vin.clear();
+            tx.vout.clear();
+            tx.pq_vin.clear();
+            tx.pq_vout.clear();
         }
         if nullifiers {
             for action in tx.actions.iter_mut().chain(&mut tx.ironwood_actions) {
@@ -348,6 +359,8 @@ fn convert_transaction(
         ironwood_actions,
         vin: Vec::new(),
         vout: Vec::new(),
+        pq_vin: Vec::new(),
+        pq_vout: Vec::new(),
     })
 }
 

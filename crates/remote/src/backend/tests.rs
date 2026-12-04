@@ -27,7 +27,9 @@ use zakura_rpc::client::{
     Treestate, Utxo,
 };
 use zakura_test::vectors::{BLOCK_MAINNET_1_BYTES, BLOCK_MAINNET_2_BYTES};
-use ztreamer_backend::{AddressUtxo, Rejection, StateBackend, Submission};
+use ztreamer_backend::{
+    AddressUtxo, AddressUtxoOutput, Rejection, StateBackend, Submission, TransparentAddress,
+};
 
 /// The mainnet answers that `connect` and the tip reads need, for a node with tip `tip`.
 fn chain_reply(method: &str, tip: u32) -> Option<Reply> {
@@ -291,8 +293,8 @@ async fn tree_state_cache_keeps_at_most_its_cap() {
 
 const ADDRESS: &str = "t1at7nVNsv6taLRrNRvnQdtfLNRDfsGc3Ak";
 
-fn address() -> transparent::Address {
-    ADDRESS.parse().unwrap()
+fn address() -> TransparentAddress {
+    TransparentAddress::Legacy(ADDRESS.parse().unwrap())
 }
 
 /// The params of the last request of the mock.
@@ -343,10 +345,10 @@ async fn address_reads_parse_each_answer() {
         [AddressUtxo {
             address: address(),
             outpoint: transparent::OutPoint { hash: txid, index: 2 },
-            output: transparent::Output {
+            output: AddressUtxoOutput::Legacy(transparent::Output {
                 value: Amount::<NonNegative>::try_from(9_u64).unwrap(),
                 lock_script: transparent::Script::new(&[0x51]),
-            },
+            }),
             height: block::Height(1),
         }]
     );
