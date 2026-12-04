@@ -342,10 +342,17 @@ async fn malformed_wrong_network_and_out_of_range_pq_utxos_return_expected_statu
         }],
     });
 
-    // Wrong-network and malformed PQ addresses fail with InvalidArgument even before backend calls.
+    // Wrong-network, malformed, and retired `tpq1...` PQ addresses fail with InvalidArgument.
     assert_eq!(service.parse_address(&pq_test).unwrap_err().code(), tonic::Code::InvalidArgument);
     assert_eq!(
-        service.parse_address("tpq1qqqqqqqq").unwrap_err().code(),
+        service.parse_address("tu1qqqqqqqq").unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(
+        service
+            .parse_address("tpq1qpqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcu3qd")
+            .unwrap_err()
+            .code(),
         tonic::Code::InvalidArgument
     );
 

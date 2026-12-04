@@ -117,8 +117,9 @@ message LightdInfo {
     uint64 upgradeHeight = 17;          // height of next pending upgrade, zero if none is scheduled
     string lightwalletProtocolVersion = 18; // version of https://github.com/zcash/lightwallet-protocol served by this server
     // ztreamer / Bonsai extension, not yet in upstream lightwallet-protocol.
-    // True when this server's transparent address RPCs accept post-quantum
-    // transparent addresses and populate `GetAddressUtxosReply.pq`.
+    // True when this server's transparent address RPCs accept Revision 2 `tu`
+    // Unified Addresses holding a single post-quantum transparent receiver and
+    // populate `GetAddressUtxosReply.pq`.
     bool pqTransparentSupport = 19;
 }
 
@@ -128,12 +129,13 @@ message LightdInfo {
 // block range must be specified. Mempool transactions are not included.
 //
 // When `LightdInfo.pqTransparentSupport` is true, `address` may also be a
-// standalone post-quantum transparent address (provisional Bech32m encoding).
+// ZIP 316 Revision 2 `tu` Unified Address holding exactly one post-quantum
+// transparent receiver (`tu1…` / `tutest1…` / `turegtest1…`).
 //
 // The `poolTypes` field of the `range` argument should be ignored.
 // Implementations MAY consider it an error if any pool types are specified.
 message TransparentAddressBlockFilter {
-    string address = 1;     // legacy t-address or PQ transparent address
+    string address = 1;     // legacy t-address or single-PQ-receiver Revision 2 `tu` UA
     BlockRange range = 2;   // start, end heights only
 }
 
@@ -232,8 +234,10 @@ message PqOutputData {
 // Results are sorted by height, which makes it easy to issue another
 // request that picks up from where the previous left off.
 // When `LightdInfo.pqTransparentSupport` is true, `addresses` may contain
-// standalone post-quantum transparent addresses (provisional Bech32m encoding)
-// alongside legacy t-addresses.
+// ZIP 316 Revision 2 `tu` Unified Addresses holding a single post-quantum
+// transparent receiver alongside legacy t-addresses. Replies encode each PQ
+// lock as the canonical lowercase, metadata-free single-receiver `tu` string
+// for the served network.
 message GetAddressUtxosArg {
     repeated string addresses = 1;
     uint64 startHeight = 2;

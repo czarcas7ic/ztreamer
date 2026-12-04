@@ -18,8 +18,9 @@ Local deviations:
   builds leave it empty, so their encoded bytes match upstream.
 - `service.proto`: post-quantum transparent (Bonsai) address extensions add
   `LightdInfo.pqTransparentSupport = 19`, `PqOutputData`, and `GetAddressUtxosReply.pq = 7`,
-  plus doc notes on `TransparentAddressBlockFilter` and `GetAddressUtxosArg`. Backends without
-  PQ indexing leave `pqTransparentSupport` false and `pq` unset, so legacy bytes match upstream.
+  plus Revision 2 `tu` lookup-string notes on `TransparentAddressBlockFilter` and
+  `GetAddressUtxosArg`. Backends without PQ indexing leave `pqTransparentSupport` false and
+  `pq` unset, so legacy bytes match upstream.
 
 The diffs below report these local additions. Remove them from the diff output before you
 compare the remainder with upstream.

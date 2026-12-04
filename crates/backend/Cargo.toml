@@ -10,6 +10,7 @@ description = "The chain-state reads that ztreamer needs from a Zakura node"
 workspace = true
 
 [dependencies]
+blake2b_simd = "1"
 sapling-crypto.workspace = true
 thiserror = "2"
 tonic = "0.14.6"
