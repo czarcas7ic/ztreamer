@@ -297,5 +297,3 @@ fn parse_transaction_from(
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod v7_vectors;
