@@ -17,10 +17,14 @@
 mod error;
 mod state_backend;
 mod submission;
+mod transparent_address;
+mod utxo;
 
 pub use error::BackendError;
 pub use state_backend::{
-    AddressUtxo, BlockHandle, MinedTransaction, StandardFee, StateBackend, Subtrees,
-    TransactionHandle, TreeState,
+    BlockHandle, MinedTransaction, StandardFee, StateBackend, Subtrees, TransactionHandle,
+    TreeState,
 };
 pub use submission::{Rejection, Submission};
+pub use transparent_address::{ParseTransparentAddressError, PqLock, TransparentAddress};
+pub use utxo::{AddressUtxo, AddressUtxoOutput};

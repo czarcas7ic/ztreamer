@@ -14,8 +14,8 @@ use zakura_chain::{
 };
 use zakura_state::{ReadRequest, ReadResponse, ReadStateService};
 use ztreamer_backend::{
-    AddressUtxo, BackendError, BlockHandle, MinedTransaction, StandardFee, StateBackend,
-    Submission, Subtrees, TreeState,
+    AddressUtxo, AddressUtxoOutput, BackendError, BlockHandle, MinedTransaction, StandardFee,
+    StateBackend, Submission, Subtrees, TransparentAddress, TreeState,
 };
 
 use crate::{NodeClient, submission::submission};
@@ -65,6 +65,21 @@ impl InProcessBackend {
             .await
             .map_err(|error| BackendError::Unavailable(format!("Zakura read failed: {error}")))
     }
+}
+
+fn legacy_address(address: TransparentAddress) -> Result<transparent::Address, BackendError> {
+    match address {
+        TransparentAddress::Legacy(address) => Ok(address),
+        TransparentAddress::Pq { .. } => Err(BackendError::Unimplemented(
+            "embedded Zakura does not yet index post-quantum transparent addresses".into(),
+        )),
+    }
+}
+
+fn legacy_addresses(
+    addresses: HashSet<TransparentAddress>,
+) -> Result<HashSet<transparent::Address>, BackendError> {
+    addresses.into_iter().map(legacy_address).collect()
 }
 
 fn unexpected(what: &str) -> BackendError {
@@ -190,9 +205,10 @@ impl StateBackend for InProcessBackend {
 
     async fn address_transaction_ids(
         &self,
-        address: transparent::Address,
+        address: TransparentAddress,
         heights: RangeInclusive<block::Height>,
     ) -> Result<Vec<transaction::Hash>, BackendError> {
+        let address = legacy_address(address)?;
         let request = ReadRequest::TransactionIdsByAddresses {
             addresses: HashSet::from([address]),
             height_range: heights,
@@ -205,8 +221,9 @@ impl StateBackend for InProcessBackend {
 
     async fn address_balance(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Amount<NonNegative>, BackendError> {
+        let addresses = legacy_addresses(addresses)?;
         match self.read(ReadRequest::AddressBalance(addresses)).await? {
             ReadResponse::AddressBalance { balance, .. } => Ok(balance),
             _ => Err(unexpected("address balance")),
@@ -215,18 +232,19 @@ impl StateBackend for InProcessBackend {
 
     async fn address_utxos(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Vec<AddressUtxo>, BackendError> {
+        let addresses = legacy_addresses(addresses)?;
         match self.read(ReadRequest::UtxosByAddresses(addresses)).await? {
             ReadResponse::AddressUtxos(utxos) => Ok(utxos
                 .utxos()
                 .map(|(address, txid, location, output)| AddressUtxo {
-                    address,
+                    address: TransparentAddress::Legacy(address),
                     outpoint: transparent::OutPoint {
                         hash: *txid,
                         index: location.output_index().index(),
                     },
-                    output: output.clone(),
+                    output: AddressUtxoOutput::Legacy(output.clone()),
                     height: location.height(),
                 })
                 .collect()),

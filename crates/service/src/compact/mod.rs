@@ -200,6 +200,7 @@ impl CompactService {
             upgrade_name: next_upgrade.map_or_else(String::new, |(_, upgrade)| upgrade.to_string()),
             upgrade_height: next_upgrade.map_or(0, |(height, _)| u64::from(height.0)),
             lightwallet_protocol_version: "v0.6.0".to_owned(),
+            pq_transparent_support: self.backend.supports_pq_transparent(),
             ..Default::default()
         }
     }

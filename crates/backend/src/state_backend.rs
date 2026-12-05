@@ -15,12 +15,11 @@ use zakura_chain::{
     sapling,
     subtree::{NoteCommitmentSubtreeData, NoteCommitmentSubtreeIndex},
     transaction::{self, Transaction, UnminedTx},
-    transparent,
 };
 pub use zakura_node_services::block_memory::{BlockHandle, TransactionHandle};
 use ztreamer_snapshot::{manifest_entry::Frontiers, pool::PoolRoots};
 
-use crate::{BackendError, Submission};
+use crate::{AddressUtxo, BackendError, Submission, TransparentAddress};
 
 /// Chain state and node access for the service, behind one interface.
 ///
@@ -80,23 +79,37 @@ pub trait StateBackend: Send + Sync + 'static {
         limit: Option<NoteCommitmentSubtreeIndex>,
     ) -> Result<Subtrees<ironwood::tree::Node>, BackendError>;
 
+    /// Whether the backing node indexes post-quantum transparent outputs and answers
+    /// transparent address queries for PQ addresses.
+    ///
+    /// # Implementation guide
+    ///
+    /// Returning `true` obligates the backend to:
+    /// - accept [`TransparentAddress::Pq`] in [`Self::address_transaction_ids`],
+    ///   [`Self::address_balance`], and [`Self::address_utxos`];
+    /// - return PQ UTXOs with [`crate::AddressUtxoOutput::Pq`] and outpoint indices in the
+    ///   shared transparent space (`0..n` legacy, `n + j` PQ).
+    fn supports_pq_transparent(&self) -> bool {
+        false
+    }
+
     /// Ids of the transactions that touch `address` within the height range, in chain order.
     async fn address_transaction_ids(
         &self,
-        address: transparent::Address,
+        address: TransparentAddress,
         heights: RangeInclusive<block::Height>,
     ) -> Result<Vec<transaction::Hash>, BackendError>;
 
     /// The summed balance of the addresses.
     async fn address_balance(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Amount<NonNegative>, BackendError>;
 
     /// Every unspent output of the addresses, in chain order.
     async fn address_utxos(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<Vec<AddressUtxo>, BackendError>;
 
     /// Every transaction in the node's mempool.
@@ -172,17 +185,4 @@ pub struct StandardFee {
     /// The version of the fee estimator of the node. Version 0 is the static ZIP 317 marginal
     /// fee.
     pub estimator_version: u32,
-}
-
-/// One unspent transparent output.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AddressUtxo {
-    /// The address the output pays to.
-    pub address: transparent::Address,
-    /// The transaction and index that identify the output.
-    pub outpoint: transparent::OutPoint,
-    /// The output's value and lock script.
-    pub output: transparent::Output,
-    /// The height the transaction was mined at.
-    pub height: block::Height,
 }

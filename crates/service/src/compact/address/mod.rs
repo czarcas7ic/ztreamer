@@ -6,12 +6,14 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 use tracing::Instrument;
-use zakura_chain::{block, transparent};
+use zakura_chain::block;
+use ztreamer_backend::{AddressUtxo, AddressUtxoOutput, TransparentAddress};
 use ztreamer_protocol::proto;
 
 use super::{CompactService, RpcStream};
 
 const MAX_UTXO_ADDRESSES: usize = 1_000;
+
 impl CompactService {
     pub(crate) async fn taddress_transactions(
         &self,
@@ -81,7 +83,7 @@ impl CompactService {
 
     pub(crate) async fn taddress_balance_parsed(
         &self,
-        addresses: HashSet<transparent::Address>,
+        addresses: HashSet<TransparentAddress>,
     ) -> Result<proto::Balance, Status> {
         let balance = self.backend.address_balance(addresses).await?;
         Ok(proto::Balance {
@@ -107,35 +109,26 @@ impl CompactService {
             .into_iter()
             .filter(|utxo| u64::from(utxo.height.0) >= request.start_height)
             .take(if limit == 0 { usize::MAX } else { limit })
-            .map(|utxo| {
-                Ok(proto::GetAddressUtxosReply {
-                    address: utxo.address.to_string(),
-                    txid: utxo.outpoint.hash.0.to_vec(),
-                    index: i32::try_from(utxo.outpoint.index).map_err(|_| {
-                        Status::out_of_range("transparent output index exceeds i32")
-                    })?,
-                    script: utxo.output.lock_script.as_raw_bytes().to_vec(),
-                    value_zat: i64::try_from(u64::from(utxo.output.value)).map_err(|_| {
-                        Status::out_of_range("transparent output value exceeds i64")
-                    })?,
-                    height: u64::from(utxo.height.0),
-                })
-            })
+            .map(utxo_reply)
             .collect()
     }
 
     fn parse_addresses(
         &self,
         addresses: impl IntoIterator<Item = String>,
-    ) -> Result<HashSet<transparent::Address>, Status> {
+    ) -> Result<HashSet<TransparentAddress>, Status> {
         addresses.into_iter().map(|address| self.parse_address(&address)).collect()
     }
 
-    pub(crate) fn parse_address(&self, address: &str) -> Result<transparent::Address, Status> {
-        let address: transparent::Address = address
-            .parse()
-            .map_err(|error| Status::invalid_argument(format!("invalid address: {error}")))?;
-        Ok(address)
+    pub(crate) fn parse_address(&self, address: &str) -> Result<TransparentAddress, Status> {
+        let parsed = TransparentAddress::parse(address, &self.backend.network())
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        if parsed.is_pq() && !self.backend.supports_pq_transparent() {
+            return Err(Status::unimplemented(
+                "post-quantum transparent addresses are not supported by this backend",
+            ));
+        }
+        Ok(parsed)
     }
 
     async fn zakura_tip(&self) -> Result<u32, Status> {
@@ -146,3 +139,33 @@ impl CompactService {
             .ok_or_else(|| Status::unavailable("Zakura chain is empty"))
     }
 }
+
+fn utxo_reply(utxo: AddressUtxo) -> Result<proto::GetAddressUtxosReply, Status> {
+    let index = i32::try_from(utxo.outpoint.index)
+        .map_err(|_| Status::out_of_range("transparent output index exceeds i32"))?;
+    let value_zat = i64::try_from(u64::from(utxo.output.value()))
+        .map_err(|_| Status::out_of_range("transparent output value exceeds i64"))?;
+    let (script, pq) = match utxo.output {
+        AddressUtxoOutput::Legacy(output) => (output.lock_script.as_raw_bytes().to_vec(), None),
+        AddressUtxoOutput::Pq { lock, .. } => (
+            Vec::new(),
+            Some(proto::PqOutputData {
+                format: u32::from(lock.format),
+                scheme: u32::from(lock.scheme),
+                commitment: lock.commitment.to_vec(),
+            }),
+        ),
+    };
+    Ok(proto::GetAddressUtxosReply {
+        address: utxo.address.to_string(),
+        txid: utxo.outpoint.hash.0.to_vec(),
+        index,
+        script,
+        value_zat,
+        height: u64::from(utxo.height.0),
+        pq,
+    })
+}
+
+#[cfg(test)]
+mod tests;
