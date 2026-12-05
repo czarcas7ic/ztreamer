@@ -72,12 +72,9 @@ impl fmt::Display for ReplicaSource {
 
 impl ReplicaSource {
     /// The snapshot that ztreamer publishes for `network`. Only mainnet has one.
-    fn published(network: &Network) -> Result<Self> {
-        ensure!(
-            matches!(network, Network::Mainnet),
-            "no snapshot is published for {network}: give --replicate-from"
-        );
-        Ok(Self::Snapshot(Uri::from_static(MAINNET_SNAPSHOT)))
+    fn published(network: &Network) -> Option<Self> {
+        matches!(network, Network::Mainnet)
+            .then_some(Self::Snapshot(Uri::from_static(MAINNET_SNAPSHOT)))
     }
 
     /// The source of ranges at this address. `key` signs a snapshot. A peer gets a connection.
@@ -113,11 +110,13 @@ impl Replica {
     /// `getblockchaininfo` answer of the node, and the network of `stage` the network of its
     /// chain. Breaks on the shutdown of `stage`.
     ///
-    /// The refusals of the module docs come first. An index that is sealed at or above the
-    /// manifest needs no import. The import starts at the sealed tip, also inside an epoch of
-    /// the manifest. When the index has a sealed tip and the source is out of reach, the daemon
-    /// continues without the import. Each other import error stops the daemon. On shutdown, the
-    /// import completes the epoch that it installs, and stops.
+    /// The refusals of the module docs come first. When neither `--replicate-from` nor a
+    /// published snapshot exists, the import is skipped if the node retains the blocks above the
+    /// durable tip. An index that is sealed at or above the manifest needs no import. The import
+    /// starts at the sealed tip, also inside an epoch of the manifest. When the index has a sealed
+    /// tip and the source is out of reach, the daemon continues without the import. Each other
+    /// import error stops the daemon. On shutdown, the import completes the epoch that it
+    /// installs, and stops.
     pub(crate) async fn import(
         &self,
         client: &ZakuraClient,
@@ -126,7 +125,6 @@ impl Replica {
         stage: &StageContext<'_>,
     ) -> Result<ControlFlow<()>> {
         let &StageContext { index, network, shutdown, .. } = stage;
-        let source = self.source.clone().map_or_else(|| ReplicaSource::published(network), Ok)?;
         // `RemoteComponents::wallet` checks the chain and the genesis block again, after the
         // import. The import can take hours, and in that time the node can restart on another
         // chain, or another node can answer at the URL. That second check refuses such a node
@@ -134,10 +132,30 @@ impl Replica {
         RemoteBackend::connect(client.clone(), network.clone())
             .await
             .wrap_err("check the chain of the remote zakura node")?;
-        let sealed = stage.index_state().await?.sealed_through();
+        let state = stage.index_state().await?;
+        let first = info.prune_height().unwrap_or(Height::MIN);
+        let Some(source) = self.source.clone().or_else(|| ReplicaSource::published(network)) else {
+            // Without an import, catch-up reads blocks starting from the durable tip + 1.
+            let next = Height(state.next_height().ok_or_else(|| eyre!("index height overflow"))?);
+            ensure!(
+                next >= first,
+                "catch-up needs block {}, but the remote zakura node keeps block bodies only from \
+                 height {}: use a node that does not prune, or an index that is durable through \
+                 height {} or above",
+                next.0,
+                first.0,
+                first.0 - 1
+            );
+            info!(
+                %network,
+                next_height = next.0,
+                "no published snapshot for network; skipping import and catching up from node"
+            );
+            return Ok(ControlFlow::Continue(()));
+        };
+        let sealed = state.sealed_through();
         // The samples and the tail read the block bodies from the next block on.
         let next = Height(sealed.map_or(0, |sealed| sealed + 1));
-        let first = info.prune_height().unwrap_or(Height::MIN);
         ensure!(
             next >= first,
             "the import needs block {}, but the remote zakura node keeps block bodies only from \

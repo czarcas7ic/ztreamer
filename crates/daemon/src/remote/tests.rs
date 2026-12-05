@@ -4,11 +4,13 @@ use serde_json::json;
 use tokio::{task::JoinHandle, time::timeout};
 use tonic::transport::Server;
 use zakura_chain::{
-    block::{Block, Height},
+    block::{Block, Height, genesis::regtest_genesis_block},
     serialization::ZcashDeserializeInto as _,
 };
 use zakura_test::vectors::BLOCK_TESTNET_GENESIS_BYTES;
 use ztreamer_chain::test_utils::grow_chain;
+use ztreamer_index::index::SEAL_DEPTH;
+use ztreamer_protocol::proto::{Empty, compact_tx_streamer_client::CompactTxStreamerClient};
 use ztreamer_remote::{
     Secret,
     test_utils::{MockChain, MockNode, Reply},
@@ -16,10 +18,10 @@ use ztreamer_remote::{
 
 use super::*;
 use crate::{
-    DaemonConfig,
+    DaemonConfig, Mode,
     launcher::Launcher,
     telemetry::GrpcSpan,
-    test_utils::{free_addr, node_with_chain_name, remote_config, remote_mode},
+    test_utils::{free_addr, latest_block_at, node_with_chain_name, remote_config, remote_mode},
 };
 
 /// A `--replicate-from` source that no server serves. The tests here stop before the import
@@ -41,6 +43,22 @@ fn chain(tip: u32) -> Vec<Block> {
 /// [`NO_SNAPSHOT`].
 fn config(dir: &tempfile::TempDir, url: &str) -> DaemonConfig {
     remote_config(dir.path(), url, NO_SNAPSHOT)
+}
+
+/// The configuration of a daemon on the node at `url` with the index in `dir` and no
+/// `--replicate-from` source.
+fn config_without_snapshot(dir: &tempfile::TempDir, url: &str) -> DaemonConfig {
+    let mut config = config(dir, url);
+    let Mode::Remote(remote) = &mut config.mode else { unreachable!() };
+    remote.replicate_from = None;
+    config
+}
+
+/// A testnet chain from the default testnet genesis to `tip`.
+fn testnet_chain(tip: u32) -> Vec<Block> {
+    let mut blocks = vec![BLOCK_TESTNET_GENESIS_BYTES.zcash_deserialize_into::<Block>().unwrap()];
+    grow_chain(&mut blocks, tip, 0);
+    blocks
 }
 
 /// The node of `config`, with no default cookie file. Thus a cookie of a local zakura does not
@@ -107,9 +125,7 @@ fn read_no_block(mock: &MockNode) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_testnet_node_gives_a_testnet_index_before_the_import() {
     let dir = tempfile::tempdir().unwrap();
-    let mut blocks = vec![BLOCK_TESTNET_GENESIS_BYTES.zcash_deserialize_into::<Block>().unwrap()];
-    grow_chain(&mut blocks, 10, 0);
-    let mock = node_with_chain_name("test", &MockChain::new(&blocks)).await;
+    let mock = node_with_chain_name("test", &MockChain::new(&testnet_chain(10))).await;
 
     // The import of `NO_SNAPSHOT` fails after the daemon opens the index.
     let error = run(config(&dir, &mock.url().to_string())).await.unwrap_err();
@@ -161,6 +177,98 @@ async fn refuses_a_node_with_another_genesis_block() {
     );
     assert!(error.chain().any(|cause| cause.to_string() == expected), "{error:?}");
     assert!(read_no_block(&mock));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_regtest_identifies_genesis_and_indexes_without_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = regtest_genesis_block();
+    let chain = MockChain::new(std::slice::from_ref(block.as_ref()));
+    let mock = node_with_chain_name("test", &chain).await;
+    let mut config = config_without_snapshot(&dir, &mock.url().to_string());
+    let grpc = free_addr();
+    config.servers.grpc_listen = grpc;
+
+    let remote = node(&config);
+    let signal = CancellationToken::new();
+    let received = signal.clone().cancelled_owned();
+    let task = tokio::spawn(Launcher::new(config, Server::builder().layer(GrpcSpan::layer())).run(
+        remote,
+        async move {
+            received.await;
+            Ok(())
+        },
+    ));
+
+    let latest = latest_block_at(grpc, 0, Duration::from_secs(30)).await;
+    assert_eq!(latest.hash, block.hash().0);
+    let mut client = CompactTxStreamerClient::connect(format!("http://{grpc}")).await.unwrap();
+    let info = client.get_lightd_info(Empty {}).await.unwrap().into_inner();
+    assert_eq!(info.chain_name, "regtest");
+
+    signal.cancel();
+    timeout(Duration::from_secs(10), task).await.unwrap().unwrap().unwrap();
+
+    let regtest = Network::new_regtest(Default::default());
+    let index = self::config(&dir, "http://127.0.0.1:1").index.open(&regtest).await.unwrap();
+    assert_eq!(index.state().unwrap().durable_tip().map(|tip| tip.height), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn testnet_without_snapshot_indexes_and_checks_pruning_against_durable_tip() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = testnet_chain(SEAL_DEPTH + 6);
+    let pruned_chain = MockChain::new(&blocks);
+    let pruned = MockNode::start(move |_, request| match pruned_chain.reply(request) {
+        Reply::Result(mut info) if request.body["method"] == "getblockchaininfo" => {
+            info["chain"] = json!("test");
+            info["pruned"] = json!(true);
+            info["pruneheight"] = json!(6);
+            Reply::Result(info)
+        }
+        reply => reply,
+    })
+    .await;
+
+    // An empty index cannot catch up from a node that pruned block 0.
+    let error = run(config_without_snapshot(&dir, &pruned.url().to_string())).await.unwrap_err();
+    let expected = "catch-up needs block 0, but the remote zakura node keeps block bodies only \
+                    from height 6: use a node that does not prune, or an index that is durable \
+                    through height 5 or above";
+    assert!(error.chain().any(|cause| cause.to_string() == expected), "{error:?}");
+    assert!(read_no_block(&pruned));
+
+    // An unpruned node skips the import and indexes directly to durable height 5 (still unsealed).
+    let unpruned =
+        node_with_chain_name("test", &MockChain::new(&blocks[..=(SEAL_DEPTH + 5) as usize])).await;
+    let mut config = config_without_snapshot(&dir, &unpruned.url().to_string());
+    config.sync.index_only = true;
+    run(config).await.unwrap();
+
+    let testnet = Network::new_default_testnet();
+    let state = self::config(&dir, "http://127.0.0.1:1")
+        .index
+        .open(&testnet)
+        .await
+        .unwrap()
+        .state()
+        .unwrap();
+    assert_eq!(state.durable_tip().map(|tip| tip.height), Some(5));
+    assert_eq!(state.sealed_through(), None);
+
+    // Resuming against the pruned node (pruneheight = 6) succeeds because next_height() is 6.
+    let mut resume = config_without_snapshot(&dir, &pruned.url().to_string());
+    resume.sync.index_only = true;
+    run(resume).await.unwrap();
+
+    let state = self::config(&dir, "http://127.0.0.1:1")
+        .index
+        .open(&testnet)
+        .await
+        .unwrap()
+        .state()
+        .unwrap();
+    assert_eq!(state.durable_tip().map(|tip| tip.height), Some(6));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
