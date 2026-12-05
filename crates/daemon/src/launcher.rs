@@ -18,6 +18,7 @@ use std::{ops::ControlFlow, sync::Arc};
 use eyre::{Result, WrapErr};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, Span, field::Empty};
+use zakura_chain::parameters::Network;
 use ztreamer_protocol::{
     replicate::replicator_server::ReplicatorServer,
     wire::compact_tx_streamer_server::CompactTxStreamerServer,
@@ -152,7 +153,7 @@ impl Launcher {
         let compact = CompactService::with_backend(
             Arc::clone(stage.index),
             follower.subscribe(),
-            stage.network.bip70_network_name(),
+            lightd_chain_name(stage.network),
             wallet,
         )
         .with_ping_enabled(self.config.servers.ping_very_insecure)
@@ -236,6 +237,15 @@ impl<H: CanonicalBlockSource + Clone> CaughtUp<H> {
             _ = stage.shutdown.cancelled() => Ok(ControlFlow::Break(())),
             result = reconcile => result.map(|_| ControlFlow::Continue(())),
         }
+    }
+}
+
+/// The `LightdInfo.chainName` string for `network`: `"main"`, `"test"`, or `"regtest"`.
+fn lightd_chain_name(network: &Network) -> &'static str {
+    match network {
+        Network::Mainnet => "main",
+        Network::Testnet(parameters) if parameters.is_regtest() => "regtest",
+        Network::Testnet(_) => "test",
     }
 }
 

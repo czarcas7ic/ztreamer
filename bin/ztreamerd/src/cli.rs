@@ -155,10 +155,10 @@ struct DaemonArgs {
 
     /// JSON-RPC URL of a remote zakura node. ztreamerd starts no embedded node. It imports the
     /// sealed ranges of --replicate-from, and this node attests them. Then ztreamerd reads the
-    /// tail and the head from this node. The node gives the network (mainnet or testnet), and
-    /// the index must be of that network. For HTTP basic auth, put the credentials in the URL:
-    /// https://user:password@host:8232. Without credentials and without --remote-rpc-cookie, a
-    /// loopback URL uses the default cookie file of zakura if it exists.
+    /// tail and the head from this node. The node gives the network (mainnet, testnet, or
+    /// regtest), and the index must be of that network. For HTTP basic auth, put the credentials
+    /// in the URL: https://user:password@host:8232. Without credentials and without
+    /// --remote-rpc-cookie, a loopback URL uses the default cookie file of zakura if it exists.
     #[arg(long, value_name = "URL", conflicts_with = "zakura_config")]
     remote_rpc: Option<NodeUrl>,
 
@@ -168,9 +168,11 @@ struct DaemonArgs {
 
     /// Import the sealed ranges from this source before the tail: an http:// or https:// base
     /// URL of a snapshot, or the host:port of a peer that serves the Replicator gRPC service
-    /// without TLS. Defaults to `https://snapshot.ztreamer.sh/mainnet` on mainnet. With a sealed
-    /// index, ztreamerd continues without the import when the source is out of reach. Needs
-    /// --remote-rpc: the node that attests the import, and that ztreamerd follows after it.
+    /// without TLS. Defaults to `https://snapshot.ztreamer.sh/mainnet` on mainnet; on other
+    /// networks without --replicate-from, ztreamerd skips the import and indexes directly from
+    /// the remote node. With a sealed index, ztreamerd continues without the import when the
+    /// source is out of reach. Needs --remote-rpc: the node that attests the import, and that
+    /// ztreamerd follows after it.
     #[arg(long, value_name = "URL|HOST:PORT", requires = "remote_rpc")]
     replicate_from: Option<ReplicaSource>,
 
