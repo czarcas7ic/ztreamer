@@ -13,7 +13,13 @@ use eyre::{Result, WrapErr, eyre};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-use zakura_chain::{block::Height, parameters::Network};
+use zakura_chain::{
+    block::Height,
+    parameters::{
+        NU8_HAS_BRANCH_ID, Network, NetworkUpgrade,
+        testnet::{self, ConfiguredActivationHeights, RegtestParameters},
+    },
+};
 use zakura_rpc::client::GetBlockchainInfoResponse;
 use ztreamer_index::index::range_meta::NodeId;
 use ztreamer_remote::{
@@ -203,10 +209,9 @@ impl Node for RemoteNode {
             };
             let genesis =
                 genesis.wrap_err("read the genesis block hash of the remote zakura node")?;
-            // Remote discovery assumes the default Regtest upgrade schedule.
             let regtest = Network::new_regtest(Default::default());
             if genesis.hash() == regtest.genesis_hash() {
-                network = regtest;
+                network = regtest_like_node(&info)?;
             }
         }
         info!(%network, "remote zakura network");
@@ -318,6 +323,48 @@ impl HistoricalSource for ReplicaImport {
     async fn fill(self, stage: &StageContext<'_>) -> Result<ControlFlow<()>> {
         let Self { node, info } = self;
         node.replica.import(&node.client, node.id(), &info, stage).await
+    }
+}
+
+/// Regtest with the activation heights that `info` reports, so the daemon serves the node's
+/// consensus branch IDs. The node reports no post-quantum activation height. A build that has
+/// NU8 takes it to be NU8's, the earliest height that can carry a post-quantum output, so the
+/// daemon accepts every output the node does.
+fn regtest_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
+    let mut heights = ConfiguredActivationHeights::default();
+    for (upgrade, height, _) in info.upgrades().values().map(|upgrade| upgrade.into_parts()) {
+        if let Some(field) = activation_height_mut(&mut heights, upgrade) {
+            *field = Some(height.0);
+        }
+    }
+    let parameters = testnet::Parameters::new_regtest(RegtestParameters {
+        pq_activation_height: heights.nu8.filter(|_| NU8_HAS_BRANCH_ID).map(Height),
+        activation_heights: heights,
+        ..Default::default()
+    })
+    .wrap_err("build Regtest from the activation heights of the remote zakura node")?;
+    Ok(Network::new_configured_testnet(parameters))
+}
+
+/// The field of `heights` that holds the activation height of `upgrade`, if it has one.
+const fn activation_height_mut(
+    heights: &mut ConfiguredActivationHeights,
+    upgrade: NetworkUpgrade,
+) -> Option<&mut Option<u32>> {
+    match upgrade {
+        NetworkUpgrade::Overwinter => Some(&mut heights.overwinter),
+        NetworkUpgrade::Sapling => Some(&mut heights.sapling),
+        NetworkUpgrade::Blossom => Some(&mut heights.blossom),
+        NetworkUpgrade::Heartwood => Some(&mut heights.heartwood),
+        NetworkUpgrade::Canopy => Some(&mut heights.canopy),
+        NetworkUpgrade::Nu5 => Some(&mut heights.nu5),
+        NetworkUpgrade::Nu6 => Some(&mut heights.nu6),
+        NetworkUpgrade::Nu6_1 => Some(&mut heights.nu6_1),
+        NetworkUpgrade::Nu6_2 => Some(&mut heights.nu6_2),
+        NetworkUpgrade::Nu6_3 => Some(&mut heights.nu6_3),
+        NetworkUpgrade::Nu7 => Some(&mut heights.nu7),
+        NetworkUpgrade::Nu8 => Some(&mut heights.nu8),
+        _ => None,
     }
 }
 

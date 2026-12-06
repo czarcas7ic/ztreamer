@@ -179,12 +179,38 @@ async fn refuses_a_node_with_another_genesis_block() {
     assert!(read_no_block(&mock));
 }
 
+#[test]
+fn regtest_follows_the_activation_heights_of_the_node() {
+    let mut info = serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap();
+    info["chain"] = json!("test");
+    info["upgrades"] = json!({
+        "c2d6d0b4": { "name": "NU5", "activationheight": 1, "status": "active" },
+        "c8e71055": { "name": "NU6", "activationheight": 3, "status": "pending" },
+    });
+
+    let network = regtest_like_node(&serde_json::from_value(info).unwrap()).unwrap();
+
+    assert_eq!(NetworkUpgrade::current(&network, Height(2)), NetworkUpgrade::Nu5);
+    assert_eq!(NetworkUpgrade::current(&network, Height(3)), NetworkUpgrade::Nu6);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fresh_regtest_identifies_genesis_and_indexes_without_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let block = regtest_genesis_block();
     let chain = MockChain::new(std::slice::from_ref(block.as_ref()));
-    let mock = node_with_chain_name("test", &chain).await;
+    // A Regtest node reports its own upgrade schedule, not the mainnet one of the vector.
+    let mock = MockNode::start(move |_, request| match chain.reply(request) {
+        Reply::Result(mut info) if request.body["method"] == "getblockchaininfo" => {
+            info["chain"] = json!("test");
+            info["upgrades"] = json!({
+                "c2d6d0b4": { "name": "NU5", "activationheight": 1, "status": "pending" },
+            });
+            Reply::Result(info)
+        }
+        reply => reply,
+    })
+    .await;
     let mut config = config_without_snapshot(&dir, &mock.url().to_string());
     let grpc = free_addr();
     config.servers.grpc_listen = grpc;
