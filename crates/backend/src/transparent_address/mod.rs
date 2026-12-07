@@ -14,7 +14,7 @@ use zakura_chain::{parameters::Network, transparent};
 
 /// Format 0 (32-byte SHA-256 script body commitment).
 const PQ_FORMAT_0: u8 = 0;
-/// Scheme 1 within format 0: Bonsai (ZPQ-SHA2-160).
+/// Scheme 1 within format 0: Bonsai (ZPQ-B2SB-160).
 const PQ_SCHEME_BONSAI: u8 = 1;
 
 /// A transparent address accepted by `CompactTxStreamer` address RPCs: either a legacy
@@ -93,7 +93,7 @@ impl fmt::Display for TransparentAddress {
 pub struct PqLock {
     /// One-byte output format (`0` for format 0: SHA-256 commitment).
     pub format: u8,
-    /// One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-SHA2-160).
+    /// One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-B2SB-160).
     pub scheme: u8,
     /// 32-byte commitment to the spending script body (`SHA-256(body)` for format 0).
     pub commitment: [u8; 32],
