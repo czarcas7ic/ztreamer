@@ -17,7 +17,7 @@ use tracing::{debug, info, warn};
 use zakura_chain::{
     block::Height,
     parameters::{
-        NU8_HAS_BRANCH_ID, Network, NetworkUpgrade,
+        Network, NetworkUpgrade,
         testnet::{self, ConfiguredActivationHeights, RegtestParameters},
     },
 };
@@ -351,9 +351,8 @@ impl fmt::Display for ShortError<'_> {
 }
 
 /// Regtest with the activation heights that `info` reports, so the daemon serves the node's
-/// consensus branch IDs. The node reports no post-quantum activation height. A build that has
-/// NU8 takes it to be NU8's, the earliest height that can carry a post-quantum output, so the
-/// daemon accepts every output the node does.
+/// consensus branch IDs. Post-quantum outputs activate with NU8, so the reported NU8 height is
+/// also the first height that can carry one.
 fn regtest_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
     let mut heights = ConfiguredActivationHeights::default();
     for (upgrade, height, _) in info.upgrades().values().map(|upgrade| upgrade.into_parts()) {
@@ -362,7 +361,6 @@ fn regtest_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
         }
     }
     let parameters = testnet::Parameters::new_regtest(RegtestParameters {
-        pq_activation_height: heights.nu8.filter(|_| NU8_HAS_BRANCH_ID).map(Height),
         activation_heights: heights,
         ..Default::default()
     })

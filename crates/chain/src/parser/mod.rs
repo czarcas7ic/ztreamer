@@ -19,7 +19,7 @@ const OVERWINTER_GROUP_ID: u32 = 0x03c4_8270;
 const SAPLING_GROUP_ID: u32 = 0x892f_2085;
 const V5_GROUP_ID: u32 = 0x26a7_270a;
 const V6_GROUP_ID: u32 = 0xd884_b698;
-const V7_GROUP_ID: u32 = 0xffff_fff7;
+const V7_GROUP_ID: u32 = 0x8787_a320;
 
 /// Common v7 header fields after `V7_GROUP_ID`: `nConsensusBranchId` (4) + `nExpiryHeight` (4),
 /// matching Zakura's NU8 v7 codec (`nLockTime` lives in the transparent bundle).
