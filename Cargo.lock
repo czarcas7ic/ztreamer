@@ -5260,6 +5260,8 @@ dependencies = [
  "criterion",
  "futures-util",
  "hex",
+ "metrics",
+ "metrics-util",
  "prost",
  "serde_json",
  "tempfile",

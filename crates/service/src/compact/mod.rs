@@ -22,12 +22,22 @@ use ztreamer_sync::head::ServingSnapshot;
 mod address;
 mod blocks;
 mod mempool;
-mod range_limit;
 mod tree;
+pub(crate) mod work_limit;
 
-pub use range_limit::{DEFAULT_MAX_CONCURRENT_RANGES, RANGE_ADMISSION_TIMEOUT};
+pub use work_limit::{
+    DEFAULT_MAX_CONCURRENT_ADDRESS, DEFAULT_MAX_CONCURRENT_MEMPOOL,
+    DEFAULT_MAX_CONCURRENT_MEMPOOL_STREAMS, DEFAULT_MAX_CONCURRENT_RANGES,
+    DEFAULT_MAX_CONCURRENT_SEND_TRANSACTION, DEFAULT_MAX_CONCURRENT_TREE_STATE,
+    DEFAULT_MAX_CONCURRENT_UNARY_BLOCK, RANGE_ADMISSION_TIMEOUT, WORK_ADMISSION_TIMEOUT,
+    WorkLimits,
+};
 
-use self::{range_limit::RangeLimit, tree::SubtreeRootCache};
+use self::{
+    mempool::MempoolCache,
+    tree::SubtreeRootCache,
+    work_limit::{WorkClass, WorkLimit, WorkLimiters},
+};
 
 /// The node version that `GetLightdInfo` reports.
 ///
@@ -48,8 +58,9 @@ pub struct CompactService {
     chain_name: Arc<str>,
     backend: Arc<dyn StateBackend>,
     node_version: Arc<NodeVersion>,
-    range_streams: RangeLimit,
+    work_limits: WorkLimiters,
     subtree_roots: Arc<SubtreeRootCache>,
+    mempool: Arc<MempoolCache>,
     ping_enabled: bool,
 }
 
@@ -72,14 +83,17 @@ impl CompactService {
         backend: impl StateBackend,
     ) -> Self {
         let chain_name = chain_name.into();
+        let backend: Arc<dyn StateBackend> = Arc::new(backend);
+        let mempool = Arc::new(MempoolCache::new(Arc::clone(&backend)));
         Self {
             index,
             snapshots,
             chain_name,
-            backend: Arc::new(backend),
+            backend,
             node_version: Arc::default(),
-            range_streams: RangeLimit::default(),
+            work_limits: WorkLimiters::default(),
             subtree_roots: Arc::default(),
+            mempool,
             ping_enabled: false,
         }
     }
@@ -90,13 +104,26 @@ impl CompactService {
         self
     }
 
+    /// Sets the server-wide concurrency limits for each work class, across all clones of the
+    /// service made after this call. The default is [`WorkLimits::default`]. Each request waits
+    /// up to [`WORK_ADMISSION_TIMEOUT`] for a slot in its class, then fails with `UNAVAILABLE`.
+    pub fn with_work_limits(mut self, limits: WorkLimits) -> Self {
+        self.work_limits = WorkLimiters::new(limits);
+        self
+    }
+
     /// Limits the block-range streams (`GetBlockRange` and `GetBlockRangeNullifiers`) that run
     /// at a time to `limit`, across all clones of the service made after this call. `None` sets
     /// no limit. The default is [`DEFAULT_MAX_CONCURRENT_RANGES`]. A request waits up to
     /// [`RANGE_ADMISSION_TIMEOUT`] for a slot, then fails with `UNAVAILABLE`.
     pub fn with_max_concurrent_ranges(mut self, limit: Option<NonZeroUsize>) -> Self {
-        self.range_streams = RangeLimit::new(limit);
+        self.work_limits.set_ranges(limit);
         self
+    }
+
+    /// Returns the shared admission limiter for `class`.
+    pub(crate) const fn work_limit(&self, class: WorkClass) -> &WorkLimit {
+        self.work_limits.for_class(class)
     }
 
     /// Sets the node version that `GetLightdInfo` reports.
@@ -239,20 +266,11 @@ impl CompactService {
             return Ok(transaction);
         }
 
-        // todo(@distractedm1nd): this sucks and should be replaced with a direct mempool query
-        self.backend
-            .mempool_transactions()
-            .await?
-            .into_iter()
-            .find(|transaction| transaction.id().mined_id() == hash)
-            .map(|transaction| {
-                transaction
-                    .transaction()
-                    .zcash_serialize_to_vec()
-                    .map(|data| proto::RawTransaction { data, height: 0 })
-                    .map_err(|error| Status::internal(error.to_string()))
-            })
-            .transpose()?
+        let tip = self.snapshots.borrow().visible_tip;
+        let mempool = self.mempool.snapshot(tip).await?;
+        mempool
+            .get(&hash)
+            .map(|data| proto::RawTransaction { data: data.to_vec(), height: 0 })
             .ok_or_else(|| Status::not_found("transaction not found"))
     }
 
