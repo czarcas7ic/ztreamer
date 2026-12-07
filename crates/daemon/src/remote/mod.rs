@@ -354,7 +354,8 @@ impl fmt::Display for ShortError<'_> {
 }
 
 /// Regtest with the activation heights that `info` reports, so the daemon serves the node's
-/// consensus branch IDs.
+/// consensus branch IDs. Post-quantum outputs activate with NU8, so the reported NU8 height is
+/// also the first height that can carry one.
 fn regtest_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
     let parameters = testnet::Parameters::new_regtest(RegtestParameters {
         activation_heights: node_heights(info),
