@@ -61,9 +61,19 @@ pub struct IndexConfig {
 
 impl IndexConfig {
     /// Opens the index on a blocking thread and refuses an index of another network.
+    ///
+    /// The index of a public Testnet fork is named `Testnet`: its blocks up to the fork are
+    /// public Testnet's, so a fork starts from a copy of a public Testnet index. Blocks above
+    /// the fork reorganize like any others.
     pub(crate) async fn open(&self, network: &Network) -> Result<Arc<Index>> {
         let (path, map_size) = (self.dir.clone(), self.map_size.get());
-        let (name, genesis_hash) = (network.to_string(), network.genesis_hash());
+        let testnet = Network::new_default_testnet();
+        let name = if network.genesis_hash() == testnet.genesis_hash() {
+            testnet.to_string()
+        } else {
+            network.to_string()
+        };
+        let genesis_hash = network.genesis_hash();
         let span = tracing::Span::current();
         let index = tokio::task::spawn_blocking(move || {
             span.in_scope(|| Index::open(path, map_size, &name, genesis_hash))
