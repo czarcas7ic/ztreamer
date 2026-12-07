@@ -27,13 +27,13 @@ blake3 = "1.8.7"
 ed25519-zebra = "4.2.0"
 tonic-reflection = "0.14.6"
 # The address index and the v7 transaction reader must agree on typed PQ outputs.
-zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
-zakura-network = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
-zakura-rpc = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
-zakura-state = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
-zakura-test = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
-zakurad = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4", package = "zakura", default-features = false }
-zakura-node-services = { git = "https://github.com/zakura-core/zakura.git", rev = "9d7457311fc037fcda21f45b6d1dcb9652a970a4" }
+zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
+zakura-network = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
+zakura-rpc = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
+zakura-state = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
+zakura-test = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
+zakurad = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a", package = "zakura", default-features = false }
+zakura-node-services = { git = "https://github.com/zakura-core/zakura.git", rev = "eac3c3749a385c65e603660f84687ae7565f856a" }
 incrementalmerkletree = { version = "0.8.2", features = ["legacy-api"] }
 sapling-crypto = { version = "=7.0.0-alpha.5", package = "zakura-sapling-crypto" }
 pasta_curves = { version = "=7.0.0-alpha.5", package = "zakura-pasta-curves" }
