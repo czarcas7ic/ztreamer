@@ -194,6 +194,46 @@ fn regtest_follows_the_activation_heights_of_the_node() {
     assert_eq!(NetworkUpgrade::current(&network, Height(3)), NetworkUpgrade::Nu6);
 }
 
+/// A `getblockchaininfo` answer of a Testnet-genesis node that reports `upgrades`.
+fn testnet_info(upgrades: serde_json::Value) -> GetBlockchainInfoResponse {
+    let mut info = serde_json::to_value(GetBlockchainInfoResponse::default()).unwrap();
+    info["chain"] = json!("test");
+    info["upgrades"] = upgrades;
+    serde_json::from_value(info).unwrap()
+}
+
+#[test]
+fn public_testnet_heights_keep_the_default_testnet() {
+    let nu5 = NetworkUpgrade::Nu5.activation_height(&Network::new_default_testnet()).unwrap();
+    let info = testnet_info(json!({
+        "c2d6d0b4": { "name": "NU5", "activationheight": nu5.0, "status": "active" },
+    }));
+
+    assert!(testnet_like_node(&info).unwrap().is_default_testnet());
+}
+
+#[test]
+fn a_testnet_fork_follows_the_activation_heights_of_the_node() {
+    let public = Network::new_default_testnet();
+    let nu7 = NetworkUpgrade::Nu7.activation_height(&public).unwrap();
+    // The fork moves NU7 above its public height, as a fork would add NU8 above the tip.
+    let fork = Height(nu7.0 + 1000);
+    let info = testnet_info(json!({
+        "77190ad9": { "name": "NU7", "activationheight": fork.0, "status": "pending" },
+    }));
+
+    let network = testnet_like_node(&info).unwrap();
+
+    assert!(!network.is_default_testnet());
+    assert_eq!(network.genesis_hash(), public.genesis_hash());
+    assert_eq!(NetworkUpgrade::Nu7.activation_height(&network), Some(fork));
+    // Every other public Testnet upgrade keeps its height.
+    assert_eq!(
+        NetworkUpgrade::Nu5.activation_height(&network),
+        NetworkUpgrade::Nu5.activation_height(&public)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fresh_regtest_identifies_genesis_and_indexes_without_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();

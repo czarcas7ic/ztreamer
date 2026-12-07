@@ -16,7 +16,7 @@ use tracing::{debug, info, warn};
 use zakura_chain::{
     block::Height,
     parameters::{
-        NU8_HAS_BRANCH_ID, Network, NetworkUpgrade,
+        Network, NetworkUpgrade,
         testnet::{self, ConfiguredActivationHeights, RegtestParameters},
     },
 };
@@ -212,6 +212,8 @@ impl Node for RemoteNode {
             let regtest = Network::new_regtest(Default::default());
             if genesis.hash() == regtest.genesis_hash() {
                 network = regtest_like_node(&info)?;
+            } else if genesis.hash() == network.genesis_hash() {
+                network = testnet_like_node(&info)?;
             }
         }
         info!(%network, "remote zakura network");
@@ -327,23 +329,45 @@ impl HistoricalSource for ReplicaImport {
 }
 
 /// Regtest with the activation heights that `info` reports, so the daemon serves the node's
-/// consensus branch IDs. The node reports no post-quantum activation height. A build that has
-/// NU8 takes it to be NU8's, the earliest height that can carry a post-quantum output, so the
-/// daemon accepts every output the node does.
+/// consensus branch IDs.
 fn regtest_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
+    let parameters = testnet::Parameters::new_regtest(RegtestParameters {
+        activation_heights: node_heights(info),
+        ..Default::default()
+    })
+    .wrap_err("build Regtest from the activation heights of the remote zakura node")?;
+    Ok(Network::new_configured_testnet(parameters))
+}
+
+/// Public Testnet, or a fork of it when the node reports an activation height that public
+/// Testnet does not have, such as a private NU8 fork. A fork keeps every public Testnet
+/// parameter and takes the node's heights over them, so the daemon serves the fork's
+/// consensus branch IDs and accepts its post-quantum outputs from NU8.
+fn testnet_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
+    let public = Network::new_default_testnet();
+    let forked = info.upgrades().values().any(|upgrade| {
+        let (upgrade, height, _) = upgrade.into_parts();
+        upgrade.activation_height(&public) != Some(height)
+    });
+    if !forked {
+        return Ok(public);
+    }
+    testnet::Parameters::build()
+        .with_network_name("TestnetFork")
+        .and_then(|builder| builder.with_activation_height_overlay(node_heights(info)))
+        .and_then(|builder| builder.to_network())
+        .wrap_err("build a Testnet fork from the activation heights of the remote zakura node")
+}
+
+/// The activation heights that `info` reports.
+fn node_heights(info: &GetBlockchainInfoResponse) -> ConfiguredActivationHeights {
     let mut heights = ConfiguredActivationHeights::default();
     for (upgrade, height, _) in info.upgrades().values().map(|upgrade| upgrade.into_parts()) {
         if let Some(field) = activation_height_mut(&mut heights, upgrade) {
             *field = Some(height.0);
         }
     }
-    let parameters = testnet::Parameters::new_regtest(RegtestParameters {
-        pq_activation_height: heights.nu8.filter(|_| NU8_HAS_BRANCH_ID).map(Height),
-        activation_heights: heights,
-        ..Default::default()
-    })
-    .wrap_err("build Regtest from the activation heights of the remote zakura node")?;
-    Ok(Network::new_configured_testnet(parameters))
+    heights
 }
 
 /// The field of `heights` that holds the activation height of `upgrade`, if it has one.
