@@ -216,6 +216,7 @@ impl Node for RemoteNode {
                 network = testnet_like_node(&info)?;
             }
         }
+        check_branch_ids(&info)?;
         info!(%network, "remote zakura network");
         self.chain = Some((network.clone(), info));
         Ok(ControlFlow::Continue(network))
@@ -357,6 +358,23 @@ fn testnet_like_node(info: &GetBlockchainInfoResponse) -> Result<Network> {
         .and_then(|builder| builder.with_activation_height_overlay(node_heights(info)))
         .and_then(|builder| builder.to_network())
         .wrap_err("build a Testnet fork from the activation heights of the remote zakura node")
+}
+
+/// Refuses a node that activates an upgrade this build has no consensus branch ID for, such
+/// as NU8 without the `bonsai-regtest` feature. The daemon could neither decode that
+/// upgrade's transactions nor serve its branch ID.
+fn check_branch_ids(info: &GetBlockchainInfoResponse) -> Result<()> {
+    for (upgrade, height, _) in info.upgrades().values().map(|upgrade| upgrade.into_parts()) {
+        if upgrade.branch_id().is_none() {
+            return Err(eyre!(
+                "the remote zakura node activates {upgrade:?} at height {}, but this ztreamerd \
+                 build has no consensus branch ID for it; build with the `bonsai-regtest` \
+                 feature",
+                height.0
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The activation heights that `info` reports.

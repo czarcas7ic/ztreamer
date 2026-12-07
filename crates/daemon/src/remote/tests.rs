@@ -448,3 +448,12 @@ async fn the_node_gets_the_credentials_of_the_url_and_of_the_default_cookie() {
     let cookie = headers(format!("http://127.0.0.1:{port}")).await;
     assert_eq!(cookie.as_deref(), Some("Basic X19jb29raWVfXzpzZWNyZXQ="));
 }
+
+#[test]
+fn refuses_an_upgrade_without_a_branch_id_in_this_build() {
+    let info = testnet_info(json!({
+        "42e13092": { "name": "NU8", "activationheight": 5_000_000, "status": "pending" },
+    }));
+
+    assert_eq!(check_branch_ids(&info).is_ok(), zakura_chain::parameters::NU8_HAS_BRANCH_ID);
+}
