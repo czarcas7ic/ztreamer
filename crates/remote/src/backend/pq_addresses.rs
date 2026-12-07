@@ -22,9 +22,9 @@ const PROBE_LOCK: PqLock = PqLock { format: 0, scheme: 1, commitment: [0; 32] };
 /// A non-retryable JSON-RPC error response indicates the node does not support PQ address lookups
 /// and resolves to `Ok(false)`. Transport, warm-up, and decode failures propagate to the caller.
 pub(crate) async fn probe(node: &ZakuraClient, network: &Network) -> Result<bool, RpcError> {
-    // Provisional policy: restricted to Regtest while the `pqt-ua-1` ZIP 316 receiver typecode
-    // (`0x04`) assignment is provisional. Enabling Testnet once assigned is a one-line change.
-    if !network.is_regtest() {
+    // Provisional policy: restricted to Regtest and private Testnet forks while the `pqt-ua-1`
+    // ZIP 316 receiver typecode (`0x04`) assignment is provisional. Public Testnet waits for it.
+    if !network.is_regtest() && (!network.is_a_test_network() || network.is_default_testnet()) {
         return Ok(false);
     }
     let probe = TransparentAddress::pq(network, PROBE_LOCK);
