@@ -23,8 +23,8 @@
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
-              "zakura-1.9.0" = "sha256-Ql1uQdnDpQ7t7DkqbE04MtBRZIibeIOrj9jFrhUD8Bs=";
-              "zakura-address-7.0.0-alpha.5" = "sha256-z9GIxsAYbwHI1ioaYE1xrvOWjbYl+amCH5+AWDHvXSA=";
+              "zakura-1.9.0" = "sha256-uGapHwCpNl+KVfC4VoohXjYgoWn7/rrWYukFAy3AP9I=";
+              "zakura-address-7.0.0-alpha.5" = "sha256-5hGug5PEo+w21K3inCrGfYlczIurMwGfmbHgccOTJjU=";
             };
           };
           nativeBuildInputs = with pkgs; [
