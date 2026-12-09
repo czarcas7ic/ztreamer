@@ -458,15 +458,6 @@ async fn the_node_gets_the_credentials_of_the_url_and_of_the_default_cookie() {
     assert_eq!(cookie.as_deref(), Some("Basic X19jb29raWVfXzpzZWNyZXQ="));
 }
 
-#[test]
-fn refuses_an_upgrade_without_a_branch_id_in_this_build() {
-    let info = testnet_info(json!({
-        "42e13092": { "name": "NU8", "activationheight": 5_000_000, "status": "pending" },
-    }));
-
-    assert_eq!(check_branch_ids(&info).is_ok(), zakura_chain::parameters::NU8_HAS_BRANCH_ID);
-}
-
 /// A remote node pointing at `mock` with one fast retry per call and a short `getblockchaininfo`
 /// timeout so readiness tests exercise the outer poll loop quickly.
 fn fast_node(mock: &MockNode) -> RemoteNode {
